@@ -1,0 +1,5 @@
+rules:
+  - name: sales_driver_decomposition
+    measures: [sales.net_revenue, sales.order_count, sales.average_order_value]
+    breakdowns: [sales.product_category, sales.channel]
+    contribution_threshold: 0.6

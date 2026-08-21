@@ -1,0 +1,71 @@
+cubes:
+  - name: sales_facts
+    sql_table: analytics.sales_wide
+    description: 销售订单分析事实数据
+
+    measures:
+      - name: net_revenue
+        sql: "{CUBE}.pay_amount - COALESCE({CUBE}.refund_amount, 0)"
+        type: sum
+        format: currency
+        description: 已完成订单的净销售额，支付金额扣除退款金额
+        filters:
+          - sql: "{CUBE}.order_status = 'completed'"
+        meta:
+          ai_context: >
+            用户询问销售额、收入、营收或 GMV 净额时使用此指标；
+            不得使用原始支付金额代替。
+
+      - name: order_count
+        sql: "{CUBE}.order_id"
+        type: count_distinct
+        description: 已完成的去重订单数量
+        filters:
+          - sql: "{CUBE}.order_status = 'completed'"
+
+      - name: average_order_value
+        sql: "{net_revenue} / NULLIF({order_count}, 0)"
+        type: number
+        format: currency
+        description: 净销售额除以订单量，即平均客单价
+
+    dimensions:
+      - name: order_date
+        sql: "{CUBE}.order_date"
+        type: time
+        description: 订单日期
+      - name: region
+        sql: "{CUBE}.region"
+        type: string
+        description: 销售所属区域
+      - name: channel
+        sql: "{CUBE}.channel"
+        type: string
+        description: 订单来源渠道
+      - name: product_category
+        sql: "{CUBE}.product_category"
+        type: string
+        description: 商品一级类目
+      - name: product_name
+        sql: "{CUBE}.product_name"
+        type: string
+        description: 商品名称
+
+views:
+  - name: sales
+    description: 销售额、订单量、客单价及其区域、渠道和商品分析
+    meta:
+      ai_context: >
+        销售分析的主要视图。用户询问销售、收入、订单、客单价、
+        区域、渠道或商品表现时，优先使用此视图。
+    cubes:
+      - join_path: sales_facts
+        includes:
+          - net_revenue
+          - order_count
+          - average_order_value
+          - order_date
+          - region
+          - channel
+          - product_category
+          - product_name

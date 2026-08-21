@@ -1,0 +1,5 @@
+patterns:
+  stock_lookup:
+    measures: [inventory.stock_available]
+  stock_breakdown:
+    dimensions: [inventory.region, inventory.product_category]

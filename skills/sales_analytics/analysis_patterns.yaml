@@ -1,0 +1,10 @@
+patterns:
+  metric_lookup:
+    measures: [sales.net_revenue]
+  trend:
+    measures: [sales.net_revenue]
+    default_granularity: month
+  breakdown:
+    max_dimensions: 2
+  period_comparison:
+    measures: [sales.net_revenue, sales.order_count, sales.average_order_value]

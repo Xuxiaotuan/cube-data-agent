@@ -1,0 +1,11 @@
+.env
+.venv/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+coverage.xml
+htmlcov/
+data/*.sqlite
+cube/.cubestore/

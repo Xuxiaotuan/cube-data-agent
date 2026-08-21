@@ -1,0 +1,10 @@
+skills:
+  - name: sales_analytics
+    allowed_views: [sales]
+    supported_intents: [metric_lookup, trend, breakdown, period_comparison]
+  - name: root_cause_analysis
+    allowed_views: [sales]
+    supported_intents: [root_cause]
+  - name: inventory_analytics
+    allowed_views: [inventory]
+    supported_intents: [metric_lookup, trend, breakdown]

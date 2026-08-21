@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+from datetime import date
+from typing import Any, Callable, TypedDict
+
+from langchain_core.language_models import BaseChatModel
+from langgraph.graph import END, START, StateGraph
+
+from app.cube.catalog import SemanticCatalog
+from app.cube.client import CubeClient
+from app.cube.contracts import AnalysisPlan, CubeFilter, ResolvedPlan
+from app.cube.query import CubeQueryCompiler, CubeQueryValidator
+from app.analysis.calculations import contribution, decimal, percent_change
+from app.analysis.root_cause import build_root_cause_queries
+
+
+class AgentState(TypedDict, total=False):
+    question: str
+    semantic_context: dict[str, Any]
+    analysis_plan: AnalysisPlan
+    selected_skill: str
+    resolved_plan: ResolvedPlan
+    cube_query: dict[str, Any]
+    cube_queries: list[dict[str, Any]]
+    cube_result: dict[str, Any]
+    cube_results: dict[str, dict[str, Any]]
+    answer: str
+    evidence: dict[str, Any]
+    error: dict[str, str]
+    needs_clarification: bool
+
+
+PLANNER_SYSTEM = """你是一个受治理的数据分析计划器。只输出符合 schema 的 AnalysisPlan。
+不要生成 SQL、表名、Cube Query 或任何底层字段。销售问题默认使用净销售额；库存问题默认使用可用库存。
+如果用户没有明确时间范围，根据对话上下文补全；无法补全时仍使用上下文中的已确认时间。
+"""
+
+
+def _default_resolve(plan: AnalysisPlan, catalog: SemanticCatalog) -> ResolvedPlan:
+    view = plan.subject
+    measure = catalog.resolve_concept(view, plan.metric_concept, "measure")
+    dimensions = [catalog.resolve_concept(view, item, "dimension") for item in plan.dimension_concepts]
+    time_dimension = catalog.resolve_concept(view, plan.time_dimension_concept, "dimension")
+    filters = [
+        CubeFilter(
+            member=catalog.resolve_concept(view, item.field, "dimension"),
+            operator=item.operator,
+            values=item.values,
+        )
+        for item in plan.filters
+    ]
+    return ResolvedPlan(
+        view=view,
+        measures=[measure],
+        dimensions=dimensions,
+        time_dimension=time_dimension,
+        date_range=plan.date_range,
+        granularity=plan.granularity,
+        filters=filters,
+        limit=plan.limit,
+    )
+
+
+def build_sales_graph(
+    *,
+    llm: BaseChatModel,
+    cube_client: CubeClient,
+    catalog: SemanticCatalog,
+    allowed_views: set[str] | None = None,
+    planner: Callable[[str, dict[str, Any]], AnalysisPlan] | None = None,
+    checkpointer: Any | None = None,
+    answerer: BaseChatModel | None = None,
+):
+    allowed_views = allowed_views or {"sales", "inventory"}
+    # DeepSeek's current API supports tool/function calling for structured output;
+    # its OpenAI JSON-schema response_format is not enabled for this model.
+    structured_llm = None if planner else llm.with_structured_output(AnalysisPlan, method="function_calling")
+    compiler = CubeQueryCompiler()
+    validator = CubeQueryValidator(catalog, allowed_views)
+
+    def understand_question(state: AgentState) -> AgentState:
+        if planner:
+            plan = planner(state["question"], state.get("semantic_context", {}))
+        else:
+            messages = [
+                ("system", PLANNER_SYSTEM),
+                ("human", f"当前问题：{state['question']}\n已确认上下文：{state.get('semantic_context', {})}"),
+            ]
+            plan = structured_llm.invoke(messages)
+        return {"analysis_plan": plan}
+
+    def select_skill(state: AgentState) -> AgentState:
+        intent = state["analysis_plan"].intent
+        subject = state["analysis_plan"].subject
+        if intent == "root_cause":
+            skill = "root_cause_analysis"
+        else:
+            skill = "inventory_analytics" if subject == "inventory" else "sales_analytics"
+        return {"selected_skill": skill}
+
+    def clarify(state: AgentState) -> AgentState:
+        return {
+            "needs_clarification": True,
+            "answer": "请补充查询时间范围，例如‘2026年7月’或‘最近三个月’。",
+            "evidence": {"query": None, "row_count": 0, "data": []},
+        }
+
+    def route_after_understand(state: AgentState) -> str:
+        return "clarify" if state["analysis_plan"].date_range is None else "select_skill"
+
+    def resolve_members(state: AgentState) -> AgentState:
+        return {"resolved_plan": _default_resolve(state["analysis_plan"], catalog)}
+
+    def compile_and_validate(state: AgentState) -> AgentState:
+        plan = state["resolved_plan"]
+        if state["analysis_plan"].intent == "root_cause":
+            named_queries = build_root_cause_queries(plan)
+        else:
+            named_queries = [("main", compiler.compile(plan))]
+        compiled = [
+            {"name": name, "query": validator.validate_and_dump(query)}
+            for name, query in named_queries
+        ]
+        return {"cube_query": compiled[0]["query"], "cube_queries": compiled}
+
+    async def execute_cube_query(state: AgentState) -> AgentState:
+        results = {}
+        for item in state["cube_queries"]:
+            results[item["name"]] = await cube_client.load(item["query"])
+        return {"cube_result": results["main"] if "main" in results else results.get("current", {}), "cube_results": results}
+
+    def analyze_results(state: AgentState) -> AgentState:
+        if state["analysis_plan"].intent != "root_cause":
+            rows = state["cube_result"].get("data", [])
+            evidence = {"query": state["cube_query"], "row_count": len(rows), "data": rows}
+        else:
+            results = state["cube_results"]
+            current = (results.get("current", {}).get("data") or [{}])[0]
+            previous = (results.get("previous", {}).get("data") or [{}])[0]
+            current_revenue = current.get("sales.net_revenue", "0")
+            previous_revenue = previous.get("sales.net_revenue", "0")
+            total_delta = decimal(current_revenue) - decimal(previous_revenue)
+            drivers = []
+            for dimension in ("category", "channel"):
+                current_rows = results.get(f"{dimension}_current", {}).get("data", [])
+                previous_rows = results.get(f"{dimension}_previous", {}).get("data", [])
+                member_key = "sales.product_category" if dimension == "category" else "sales.channel"
+                measure_key = "sales.net_revenue"
+                previous_by_member = {row.get(member_key): row.get(measure_key, "0") for row in previous_rows}
+                for row in current_rows:
+                    member = row.get(member_key)
+                    delta = decimal(row.get(measure_key, "0")) - decimal(previous_by_member.get(member, "0"))
+                    drivers.append({
+                        "dimension": dimension,
+                        "member": member,
+                        "delta": delta,
+                        "contribution": contribution(delta, total_delta),
+                    })
+            evidence = {
+                "type": "root_cause",
+                "query": state["cube_queries"],
+                "row_count": sum(len(item.get("data", [])) for item in results.values()),
+                "data": {
+                    "current": current,
+                    "previous": previous,
+                    "net_revenue_change_percent": percent_change(current_revenue, previous_revenue),
+                    "drivers": drivers,
+                },
+            }
+        return {"evidence": evidence}
+
+    def compose_answer(state: AgentState) -> AgentState:
+        data = state["evidence"]["data"]
+        if answerer:
+            response = answerer.invoke([
+                ("system", "你是业务数据分析助手。只能依据给定 evidence 回答，不得编造数据。用中文简洁说明结果、口径和时间范围。"),
+                ("human", f"问题：{state['question']}\nEvidence：{state['evidence']}"),
+            ])
+            answer = response.content if isinstance(response.content, str) else str(response.content)
+        elif not data:
+            answer = "查询成功，但当前时间范围没有数据。"
+        else:
+            answer = f"查询完成，共返回 {len(data)} 行。结果：{data}"
+        plan = state["analysis_plan"]
+        return {
+            "answer": answer,
+            "semantic_context": {
+                "view": plan.subject,
+                "metric_concept": plan.metric_concept,
+                "dimension_concepts": plan.dimension_concepts,
+                "date_range": [plan.date_range[0].isoformat(), plan.date_range[1].isoformat()],
+                "filters": [item.model_dump() for item in plan.filters],
+            },
+        }
+
+    builder = StateGraph(AgentState)
+    builder.add_node("understand_question", understand_question)
+    builder.add_node("select_skill", select_skill)
+    builder.add_node("clarify", clarify)
+    builder.add_node("resolve_members", resolve_members)
+    builder.add_node("compile_and_validate", compile_and_validate)
+    builder.add_node("execute_cube_query", execute_cube_query)
+    builder.add_node("analyze_results", analyze_results)
+    builder.add_node("compose_answer", compose_answer)
+    builder.add_edge(START, "understand_question")
+    builder.add_conditional_edges(
+        "understand_question",
+        route_after_understand,
+        {"clarify": "clarify", "select_skill": "select_skill"},
+    )
+    builder.add_edge("clarify", END)
+    builder.add_edge("select_skill", "resolve_members")
+    builder.add_edge("resolve_members", "compile_and_validate")
+    builder.add_edge("compile_and_validate", "execute_cube_query")
+    builder.add_edge("execute_cube_query", "analyze_results")
+    builder.add_edge("analyze_results", "compose_answer")
+    builder.add_edge("compose_answer", END)
+    return builder.compile(checkpointer=checkpointer)
+
+
+def default_july_plan(question: str, context: dict[str, Any]) -> AnalysisPlan:
+    """Small deterministic fixture used by tests and local smoke runs."""
+    return AnalysisPlan(
+        intent="metric_lookup",
+        metric_concept="销售额",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+        reason=f"fixture plan for: {question}",
+    )

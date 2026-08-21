@@ -1,0 +1,713 @@
+# Data Agent + Cube POC 技术方案
+
+**文档状态：** POC 设计基线  
+**目标读者：** 数据平台、后端、AI 应用和业务分析团队  
+**范围：** 受治理的数据问答与分析 POC；不包含生产级多租户、完整 BI 和自动建模能力。
+
+---
+
+## 1. 背景与目标
+
+传统 Text-to-SQL 数据问答链路为：
+
+```text
+LangGraph + LLM → 生成底层 SQL → 直接查询数据库
+```
+
+该方式的问题是指标口径、表关联、权限和数据库方言都暴露给 LLM，难以稳定校验，也无法保证业务定义的一致性。
+
+本 POC 将 Cube 作为 Data Agent 的**唯一数据入口**，主链路调整为：
+
+```text
+用户问题
+→ LangGraph 理解业务语义和多轮上下文
+→ Skill 决定分析方法
+→ Cube 提供指标、维度、关联、权限与查询编译
+→ 数据库执行底层计算
+→ LangGraph 对结果做确定性计算和业务解释
+```
+
+### 1.1 核心目标
+
+- 所有业务指标、维度、Join 和数据权限只在 Cube 中定义一次。
+- LLM 和 LangGraph 不直接访问数据库、不生成底层 SQL。
+- Agent 通过 Cube REST JSON Query 查询面向业务消费者的 View。
+- 支持指标查询、趋势、拆分、期间对比、有限范围的归因分析和多轮追问。
+- 每个结论可以追溯到 Cube Query、计算步骤和数据模型版本。
+
+### 1.2 非目标
+
+- 不做通用 Text-to-SQL。
+- 不让 Agent 自动修改 Cube Model、创建指标或调整权限。
+- 不在 POC 首期启用多 Agent、MCP、Source SQL、动态预聚合优化。
+- 不把 POC 的模拟权限体系视为生产级 IAM 方案。
+
+---
+
+## 2. 架构原则与职责边界
+
+### 2.1 唯一事实来源
+
+| 内容 | 唯一来源 | 禁止重复定义的位置 |
+|---|---|---|
+| 指标公式、维度、Join、口径 | Cube Model | Prompt、Skill、Python 业务代码 |
+| 分析步骤与默认分析偏好 | Skill | Cube 中的指标公式 |
+| 对话状态、任务流程、失败恢复 | LangGraph | Cube |
+| 原始数据存储与计算 | 数据库 | LLM |
+| 自然语言理解、结果叙述 | LLM | 数据库 SQL |
+
+### 2.2 设计约束
+
+1. **最小权限：** 前端、Agent 和 Cube 使用不同身份；只有 Cube 可连接数据源。
+2. **结构化输出：** LLM 输出受 JSON Schema 约束的分析计划，不直接输出可执行 SQL 或 Cube Query。
+3. **确定性编译：** 业务计划到 Cube Query 的转换由 Python 完成。
+4. **可验证计算：** 同比、环比、贡献度、排序、异常规则由确定性代码完成；LLM 只解释计算后的结论。
+5. **可回放：** 每轮的计划、已编译查询、模型版本和计算证据均可审计。
+
+---
+
+## 3. 总体架构
+
+当前可运行 POC 的架构图：
+
+![Cube Data Agent 当前架构](assets/cube-data-agent-当前架构.png)
+
+矢量版本：[cube-data-agent-当前架构.svg](assets/cube-data-agent-当前架构.svg)
+
+```mermaid
+flowchart TB
+    USER[用户] --> UI[Chat UI]
+    UI --> API[FastAPI SSE API]
+
+    subgraph AGENT[LangGraph Data Agent]
+        CONTEXT[多轮上下文]
+        UNDERSTAND[问题理解与澄清]
+        ROUTER[Skill 路由]
+        PLAN[分析计划生成]
+        RESOLVE[语义成员解析]
+        VALIDATE[查询校验]
+        EXECUTE[Cube 查询执行]
+        ANALYZE[确定性分析]
+        ANSWER[答案与图表生成]
+    end
+
+    subgraph CUBE[Cube Semantic Layer]
+        META[/v1/meta]
+        LOAD[/v1/load]
+        VIEWS[Agent-facing Views]
+        MODEL[Measures Dimensions Joins]
+        POLICY[Access Policies]
+    end
+
+    subgraph STATE[状态与审计]
+        CHECKPOINT[LangGraph Checkpoint]
+        CATALOG[Semantic Catalog Cache]
+        AUDIT[Query Audit]
+    end
+
+    subgraph DATA[数据源]
+        DB[(POC Database)]
+    end
+
+    API --> CONTEXT --> UNDERSTAND --> ROUTER --> PLAN --> RESOLVE --> VALIDATE --> EXECUTE --> ANALYZE --> ANSWER --> API
+    CONTEXT <--> CHECKPOINT
+    RESOLVE --> CATALOG
+    CATALOG --> META
+    EXECUTE --> LOAD
+    EXECUTE --> AUDIT
+    META --> VIEWS
+    LOAD --> VIEWS --> MODEL --> POLICY --> DB
+```
+
+### 3.1 组件说明
+
+| 组件 | 责任 | 不承担的责任 |
+|---|---|---|
+| Chat UI | 输入、SSE 展示、表格和图表渲染 | 业务权限、查询拼装 |
+| FastAPI | 用户认证、短时 Cube Token 签发、SSE、请求编排 | 指标计算公式 |
+| LangGraph | 多轮状态、澄清、Skill 路由、查询流程和恢复 | 数据库访问 |
+| LLM | 意图理解、分析计划、结果表达 | SQL、贡献度心算、权限判断 |
+| Skill | 分析模式、默认偏好、分解顺序 | 指标 SQL、表结构、Join |
+| Cube | 业务语义、查询编译、访问策略、缓存 | 对话状态 |
+| Database | 原始数据计算 | 暴露给 Agent |
+
+---
+
+## 4. 端到端数据流
+
+### 4.1 正常路径
+
+```text
+1. 用户发送问题和 thread_id。
+2. LangGraph 加载 Checkpoint，并合并已确认的语义上下文。
+3. LLM 判断问题是否完整；不完整时发起澄清并保存状态。
+4. Skill Router 选择业务分析方法及可访问 View 白名单。
+5. Semantic Catalog 从缓存读取模型；缓存失效时请求 Cube /v1/meta。
+6. LLM 生成 AnalysisPlan（业务计划）。
+7. SemanticResolver 将业务概念映射为真实的 View 和成员。
+8. Compiler 将 ResolvedPlan 确定性编译为 Cube REST Query。
+9. Validator 按成员、权限、基数、时间跨度、Limit 等规则校验。
+10. Executor 使用当前用户的 Cube JWT 调用 /v1/load。
+11. Analysis 层计算变化率、贡献度、排序与异常。
+12. LLM 基于结构化证据生成答案、图表配置和查询说明。
+13. 保存已确认语义上下文、审计事件和结果引用。
+```
+
+### 4.2 执行契约
+
+```text
+自然语言
+  ↓ LLM
+AnalysisPlan        # 不可执行、业务级
+  ↓ 规则解析
+ResolvedPlan        # 所有成员已映射、可访问
+  ↓ 确定性编译
+CubeQuery           # 可执行 REST JSON
+  ↓ Cube
+ResultSet
+  ↓ 确定性计算
+EvidencePack
+  ↓ LLM
+Answer + ChartSpec + Provenance
+```
+
+---
+
+## 5. 数据契约
+
+### 5.1 AnalysisPlan
+
+LLM 只允许输出业务语义，不允许输出底层表名、SQL、Cube 内部 Cube 名或任意过滤表达式。
+
+```json
+{
+  "intent": "period_comparison",
+  "subject": "sales",
+  "metric_concept": "net_revenue",
+  "breakdowns": ["region"],
+  "filters": [
+    {"field": "region", "op": "equals", "values": ["华南"]}
+  ],
+  "period": {"kind": "month", "value": "2026-07"},
+  "comparison": "previous_period",
+  "question_scope": "why_changed"
+}
+```
+
+### 5.2 ResolvedPlan
+
+SemanticResolver 根据 Skill 白名单和 Semantic Catalog 解析所有可执行成员：
+
+```json
+{
+  "view": "sales",
+  "measures": ["sales.net_revenue"],
+  "dimensions": ["sales.region"],
+  "time_dimension": "sales.order_date",
+  "filters": [
+    {"member": "sales.region", "operator": "equals", "values": ["华南"]}
+  ]
+}
+```
+
+解析失败必须返回可处理的错误码，例如 `UNKNOWN_CONCEPT`、`AMBIGUOUS_MEMBER`、`VIEW_NOT_ALLOWED`，而不是让 LLM 猜测成员名称。
+
+### 5.3 CubeQuery
+
+```json
+{
+  "measures": ["sales.net_revenue"],
+  "dimensions": ["sales.region"],
+  "filters": [
+    {"member": "sales.region", "operator": "equals", "values": ["华南"]}
+  ],
+  "timeDimensions": [
+    {
+      "dimension": "sales.order_date",
+      "dateRange": ["2026-07-01", "2026-07-31"]
+    }
+  ],
+  "order": [["sales.net_revenue", "desc"]],
+  "limit": 100,
+  "timezone": "Asia/Shanghai"
+}
+```
+
+时间过滤默认采用 `timeDimensions.dateRange`；当需要日期分组时再显式增加 `granularity`。所有查询均显式指定时区。
+
+---
+
+## 6. Cube Semantic Model
+
+### 6.1 POC 数据集
+
+首期使用分析宽表 `analytics.sales_wide`：
+
+```text
+order_id, order_date, order_status,
+pay_amount, refund_amount,
+region, channel, product_category, product_name, customer_id
+```
+
+### 6.2 Cube 定义示例
+
+```yaml
+cubes:
+  - name: sales_facts
+    sql_table: analytics.sales_wide
+    description: 销售订单分析事实数据
+
+    measures:
+      - name: net_revenue
+        sql: pay_amount - COALESCE(refund_amount, 0)
+        type: sum
+        format: currency
+        description: 已完成订单的净销售额
+        filters:
+          - sql: "{CUBE}.order_status = 'completed'"
+        meta:
+          ai_context: >
+            用户提及销售额、收入、营收或 GMV 净额时使用本指标；
+            不得使用原始支付金额代替。
+
+      - name: order_count
+        sql: order_id
+        type: count_distinct
+        description: 已完成的去重订单数量
+        filters:
+          - sql: "{CUBE}.order_status = 'completed'"
+
+      - name: average_order_value
+        sql: "{net_revenue} / NULLIF({order_count}, 0)"
+        type: number
+        format: currency
+        description: 净销售额除以订单量
+
+    dimensions:
+      - { name: order_date, sql: order_date, type: time, description: 订单创建日期 }
+      - { name: region, sql: region, type: string, description: 销售所属区域 }
+      - { name: channel, sql: channel, type: string, description: 订单来源渠道 }
+      - { name: product_category, sql: product_category, type: string, description: 商品一级类目 }
+      - { name: product_name, sql: product_name, type: string, description: 商品名称 }
+```
+
+### 6.3 Agent-facing View
+
+Agent 只查询 View，不直接发现或查询内部 Cube：
+
+```yaml
+views:
+  - name: sales
+    description: 销售额、订单量、客单价及其区域、渠道和商品分析
+    meta:
+      ai_context: >
+        销售分析的主视图。销售、收入、订单、客单价、区域、渠道和商品问题优先使用本视图。
+    cubes:
+      - join_path: sales_facts
+        includes:
+          - net_revenue
+          - order_count
+          - average_order_value
+          - order_date
+          - region
+          - channel
+          - product_category
+          - product_name
+```
+
+`description` 提供给用户和 Agent；`meta.ai_context` 仅供 Agent 使用。`ai_context` 应放在 View 或具体成员上，不能只定义在 Cube 层。
+
+---
+
+## 7. Skill 设计
+
+Skill 是“分析方法”，不是另一个语义层。
+
+```text
+skills/
+├── catalog.yaml
+├── sales_analytics/
+│   ├── SKILL.md
+│   ├── analysis_patterns.yaml
+│   └── examples.yaml
+├── inventory_analytics/
+│   ├── SKILL.md
+│   ├── analysis_patterns.yaml
+│   └── examples.yaml
+└── root_cause_analysis/
+    ├── SKILL.md
+    └── decomposition_rules.yaml
+```
+
+示例：
+
+```yaml
+name: sales_analytics
+allowed_views: [sales]
+supported_intents: [metric_lookup, trend, breakdown, period_comparison, root_cause]
+default_preferences:
+  revenue_metric: sales.net_revenue
+  time_dimension: sales.order_date
+  max_dimensions: 2
+  max_rows: 100
+analysis_rules:
+  - 销售额默认使用净销售额
+  - 下降分析先拆分订单量与客单价
+  - 商品分析先按一级类目，不直接拉取商品明细
+```
+
+Skill 不得包含 `metrics.yaml`、表关联定义或指标 SQL。
+
+---
+
+## 8. 多轮对话状态
+
+Checkpoint 保存已确认的业务语义，不保存可执行 SQL：
+
+```json
+{
+  "confirmed": {
+    "view": "sales",
+    "measure": "sales.net_revenue",
+    "time_dimension": "sales.order_date",
+    "date_range": ["2026-07-01", "2026-07-31"],
+    "dimensions": ["sales.region"],
+    "filters": [
+      {"member": "sales.region", "operator": "equals", "values": ["华南"]}
+    ]
+  },
+  "assumptions": ["销售额默认指净销售额"],
+  "last_result_ref": "run_01H...",
+  "cube_model_version": "meta:2026-08-21:abc123"
+}
+```
+
+每轮先分类：
+
+| 类型 | 示例 | 处理方式 |
+|---|---|---|
+| `replace` | “换成华东看看” | 替换指定过滤条件 |
+| `extend` | “再按渠道拆分” | 在现有计划上增加维度 |
+| `drilldown` | “华南为什么下降” | 触发归因 Skill |
+| `reset` | “看看库存” | 清空当前分析域，选择新 Skill/View |
+
+未经确认的推测始终保留在 `assumptions`，不应在下一轮自动升级为事实。
+
+---
+
+## 9. 查询校验与安全控制
+
+### 9.1 POC 限制
+
+| 项目 | 限制 |
+|---|---:|
+| 单次 Measure 数 | ≤ 5 |
+| 单次 Dimension 数 | ≤ 3 |
+| 默认 / 最大行数 | 100 / 500 |
+| 最大时间跨度 | 2 年 |
+| 单轮 Cube Query 数 | ≤ 6 |
+| 自动修复次数 | ≤ 2 |
+| 高基数维度 | 默认禁止；仅 Top-N 下钻可用 |
+| `ungrouped`、Source SQL、SQL API | 禁止 |
+
+### 9.2 校验顺序
+
+```text
+View 是否存在且属于当前 Skill
+→ Member 是否存在且属于该 View
+→ Filter Operator 是否适用于该 Member 类型
+→ Filter 值数量与基数是否合规
+→ 时间范围、时区、维度数、Limit 是否合规
+→ 当前用户是否拥有访问该 View 的产品权限
+→ 调用 Cube
+```
+
+这里的产品白名单不能替代行级权限；它只能限制 Agent 能规划什么，不能决定用户最终能看到什么。
+
+### 9.3 权限链路
+
+```text
+用户身份
+→ FastAPI 验证登录态
+→ 签发短时、最小声明的 Cube JWT
+→ Cube 解析 security context
+→ Cube Access Policy 执行行级/成员级授权
+→ 数据源
+```
+
+JWT 示例：
+
+```json
+{
+  "sub": "user-001",
+  "groups": ["regional_manager"],
+  "tenant_id": "tenant-a",
+  "region": "华南",
+  "exp": 1780000000
+}
+```
+
+`get_dimension_values` 也必须经 Cube 并携带同一用户上下文，避免枚举筛选值时发生越权泄露。
+
+---
+
+## 10. Semantic Catalog 与缓存
+
+`/v1/meta` 原始结果不直接拼入 Prompt；应转换为 Agent 专用的 `SemanticCatalog`：
+
+```text
+SemanticCatalog
+├── 可访问 Views
+├── Members、类型、描述、AI Context
+├── 业务同义词 → Canonical Member
+├── 可用 Filter Operators
+├── 高/中/低基数标签
+└── Skill → View 映射
+```
+
+缓存键：
+
+```text
+cube_model_version + environment + group_hash + tenant_scope_hash
+```
+
+建议 TTL 为 5–15 分钟。收到 `MEMBER_NOT_FOUND` 或模型版本变更事件时，强制刷新一次目录，再允许一次重新解析；不能无限重试。
+
+---
+
+## 11. 归因分析
+
+对于“华南为什么下降”这类问题，Agent 必须生成多个查询，而非生成一条复杂 SQL：
+
+```text
+Q1：本期与上期的净销售额、订单量、客单价
+Q2：按商品类目的销售额变化
+Q3：按渠道的销售额变化
+  ↓
+Python 计算变化率和贡献度
+  ↓
+LLM 基于证据解释
+```
+
+贡献度计算：
+
+```text
+dimension_contribution = dimension_delta / total_delta
+```
+
+输出应携带证据包：
+
+```json
+{
+  "claim": "华南销售额下降主要来自服饰类订单量减少",
+  "evidence": [
+    {"query_id": "q1", "finding": "净销售额环比 -12.4%"},
+    {"query_id": "q2", "finding": "订单量 -10.8%，客单价 -1.8%"},
+    {"query_id": "q3", "finding": "服饰类贡献总降幅 68.1%"}
+  ],
+  "calculation_version": "contribution-v1"
+}
+```
+
+若最大贡献项未达到预设阈值（建议 60%），回答必须使用“主要相关因素”，不得表述为确定性根因。
+
+---
+
+## 12. 错误恢复与可观测性
+
+### 12.1 错误策略
+
+| 错误类别 | 示例 | Agent 行为 |
+|---|---|---|
+| 澄清错误 | 时间范围缺失 | 询问用户，保存 checkpoint |
+| 语义解析错误 | 指标概念不存在 | 提供候选口径或请求澄清 |
+| 校验错误 | 非允许 View、高基数查询 | 直接拒绝或降级为 Top-N |
+| Meta 失效 | Member 不存在 | 刷新一次 Meta 后重新解析 |
+| Cube 执行错误 | 超时、数据源不可用 | 返回可读错误，保留 run_id |
+| 分析错误 | 分母为零、数据不足 | 明确说明无法得出比较结论 |
+
+Cube 的原始异常信息先被标准化为错误码和安全摘要，再提供给 Planner；禁止将底层 SQL、连接字符串或敏感数据直接放入 Prompt。
+
+### 12.2 审计字段
+
+```text
+run_id, thread_id, user_id_hash, skill,
+cube_model_version, analysis_plan,
+compiled_query_hash, query_count,
+latency_ms, cube_error_code,
+result_row_count, evidence_refs
+```
+
+不记录完整 JWT、底层 SQL 或敏感过滤值。用户答案提供可折叠的查询说明：使用的指标、时间、过滤条件、分组和模型版本。
+
+---
+
+## 13. POC 部署与目录
+
+```text
+data-agent-poc/
+├── app/
+│   ├── api/
+│   ├── graph/
+│   ├── cube/
+│   │   ├── client.py
+│   │   ├── meta_catalog.py
+│   │   ├── semantic_resolver.py
+│   │   ├── query_compiler.py
+│   │   └── query_validator.py
+│   ├── skills/
+│   ├── analysis/
+│   └── state/
+├── cube/
+│   ├── cube.js
+│   └── model/
+│       ├── sales.yml
+│       ├── inventory.yml
+│       └── data_quality.yml
+├── skills/
+├── data/
+│   ├── init.sql
+│   └── mock_data.py
+├── tests/
+├── docker-compose.yml
+└── README.md
+```
+
+首期容器：
+
+```text
+data-agent-ui
+data-agent-api
+cube
+database
+```
+
+POC 推荐使用 PostgreSQL、MySQL 或 DuckDB 演示库先验证架构。若目标生产数据源为 StarRocks，应单独完成 10–20 条固定查询的兼容性 Spike；该 Spike 不应阻塞主架构验证。
+
+---
+
+## 14. 交付范围与里程碑
+
+### 14.1 POC 最小范围
+
+```text
+1 个 LangGraph 主图
+1 个 LLM
+1 个 Cube Core
+2 个 Views：sales、inventory
+3 个 Skills：sales、inventory、root_cause
+5 个 Tools：get_meta、search_members、validate、execute、dimension_values
+SQLite Checkpoint
+模拟业务数据
+```
+
+### 14.2 实施顺序
+
+1. **语义层基线：** 建立销售宽表、`sales` View、核心指标，并与 Cube Playground 对账。
+2. **Cube Adapter：** 实现 Meta Catalog、Query Compiler、Validator、Executor 和错误标准化。
+3. **单轮分析：** 支持指标查询、趋势和维度拆分。
+4. **多轮状态：** 实现 `replace`、`extend`、`drilldown`、`reset`。
+5. **归因 Skill：** 实现订单量/客单价和类目/渠道贡献度分解。
+6. **权限与审计：** 接入短时 Cube JWT、访问策略、证据与审计。
+7. **库存 View：** 验证架构复用能力。
+
+---
+
+## 15. 验收标准
+
+| 验收项 | 目标 |
+|---|---:|
+| Skill 路由正确率 | ≥ 90% |
+| View 选择正确率 | ≥ 90% |
+| Measure 选择正确率 | ≥ 90% |
+| Cube Query 首次成功率 | ≥ 90% |
+| 多轮上下文继承正确率 | ≥ 85% |
+| 未知 Member 拦截率 | 100% |
+| 非允许 View 拦截率 | 100% |
+| 指标与 Cube Playground 对账 | 100% |
+| LLM 直接访问数据库 | 0 次 |
+| 归因结论具备可回放数据证据 | 100% |
+
+验收样本应覆盖：单指标、趋势、区域/渠道/类目拆分、相邻期间对比、多轮替换筛选、越权请求、未知指标、高基数维度、Cube 超时和无数据场景。
+
+---
+
+## 16. 最终结论
+
+该 POC 的关键不是让 LLM 更擅长写 SQL，而是建立一个可治理的语义访问路径：
+
+```text
+LangGraph：对话、状态、Skill、分析流程
+LLM：意图理解、计划生成、结果表达
+Cube：指标、维度、Join、权限、查询编译与缓存
+Python：计划解析、查询校验、确定性计算
+Database：原始数据存储和计算
+```
+
+最终主链路：
+
+```text
+用户问题
+→ LangGraph 合并上下文
+→ Skill 选择分析方法
+→ Cube Meta 发现语义模型
+→ LLM 生成 AnalysisPlan
+→ Python 解析、编译、校验 Cube REST Query
+→ Cube /v1/load 执行
+→ Python 计算洞察
+→ LLM 生成带证据的答案
+→ Checkpoint 与 Audit 保存上下文和溯源信息
+```
+
+---
+
+## 参考资料
+
+- [Cube REST JSON Query Format](https://docs.cube.dev/reference/core-data-apis/rest-api/query-format)
+- [Cube AI Context](https://docs.cube.dev/docs/data-modeling/ai-context)
+- [Cube Data Modeling Overview](https://docs.cube.dev/docs/data-modeling/overview)
+- [Cube Access Control](https://docs.cube.dev/docs/data-modeling/access-control)
+
+---
+
+## 17. 本地实现状态（2026-08-21）
+
+当前 POC 已在 `conda activate xxt` 环境中实现首个可运行闭环：
+
+```text
+FastAPI + LangGraph
+→ DeepSeek V4 Flash（function calling 结构化 AnalysisPlan）
+→ Semantic Catalog / Query Validator
+→ Cube REST /v1/load
+→ PostgreSQL
+```
+
+已落地的本地服务为：
+
+```text
+postgres:16-alpine
+cubejs/cube:latest
+cubejs/cubestore:arm64v8
+```
+
+生产模式下 Cube 使用独立 Cube Store；POC 暂时使用内存查询缓存，避免在没有预聚合的本地数据集上引入持久化缓存陈旧问题。JWT 由 FastAPI 本地角色适配器签发，区域经理通过 Cube `queryRewrite` 执行行级过滤。
+
+已完成并验证：
+
+- `sales`、`inventory` 两个 Agent-facing View。
+- `sales_analytics`、`inventory_analytics`、`root_cause_analysis` 三个 Skill。
+- 单轮查询、多轮 SQLite Checkpoint、6 查询归因分解、SSE、审计记录。
+- DeepSeek `deepseek-v4-flash` 模型可用性和真实结构化计划调用。
+- PostgreSQL 对账值与 Cube 查询值一致；区域经理只能获得自身区域数据。
+
+运行入口：
+
+```bash
+conda activate xxt
+python -m pip install -e '.[dev]'
+docker compose up -d
+pytest -q
+ruff check app tests
+python -m app.cli smoke
+uvicorn app.api:app --reload
+```

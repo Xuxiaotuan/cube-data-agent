@@ -1,0 +1,58 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: analytics
+      POSTGRES_USER: analytics
+      POSTGRES_PASSWORD: analytics
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./data/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analytics -d analytics"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  cube:
+    image: cubejs/cube:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+      cubestore:
+        condition: service_started
+    environment:
+      CUBEJS_DEV_MODE: "false"
+      CUBEJS_API_SECRET: ${CUBE_API_SECRET:-local-cube-secret}
+      CUBEJS_DB_TYPE: postgres
+      CUBEJS_DB_HOST: postgres
+      CUBEJS_DB_PORT: 5432
+      CUBEJS_DB_NAME: analytics
+      CUBEJS_DB_USER: analytics
+      CUBEJS_DB_PASS: analytics
+      CUBEJS_CUBESTORE_HOST: cubestore
+      CUBEJS_CUBESTORE_PORT: 3030
+      CUBEJS_EXT_DB_TYPE: cubestore
+      CUBEJS_EXT_DB_HOST: cubestore
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./cube:/cube/conf
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('net').createConnection({host:'127.0.0.1',port:4000}).on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  cubestore:
+    image: cubejs/cubestore:arm64v8
+    environment:
+      CUBESTORE_REMOTE_DIR: /cube/data
+    volumes:
+      - cubestore_data:/cube/data
+
+volumes:
+  postgres_data:
+  cubestore_data:

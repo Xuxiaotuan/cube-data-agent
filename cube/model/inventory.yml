@@ -1,0 +1,50 @@
+cubes:
+  - name: inventory_facts
+    sql_table: analytics.inventory_wide
+    description: 库存每日快照事实数据
+    measures:
+      - name: stock_on_hand
+        sql: "{CUBE}.stock_on_hand"
+        type: sum
+        description: 当前库存量
+      - name: stock_reserved
+        sql: "{CUBE}.stock_reserved"
+        type: sum
+        description: 已预留库存量
+      - name: stock_available
+        sql: "{CUBE}.stock_on_hand - {CUBE}.stock_reserved"
+        type: sum
+        description: 可用库存量
+    dimensions:
+      - name: snapshot_date
+        sql: "{CUBE}.snapshot_date"
+        type: time
+        description: 库存快照日期
+      - name: region
+        sql: "{CUBE}.region"
+        type: string
+        description: 区域
+      - name: product_category
+        sql: "{CUBE}.product_category"
+        type: string
+        description: 商品类目
+      - name: product_name
+        sql: "{CUBE}.product_name"
+        type: string
+        description: 商品名称
+
+views:
+  - name: inventory
+    description: 库存量、预留量和可用库存分析
+    meta:
+      ai_context: 用户询问库存、缺货、可用库存时使用此视图。
+    cubes:
+      - join_path: inventory_facts
+        includes:
+          - stock_on_hand
+          - stock_reserved
+          - stock_available
+          - snapshot_date
+          - region
+          - product_category
+          - product_name

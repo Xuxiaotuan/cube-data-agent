@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 780" width="1200" height="780">
+  <style>
+    text { font-family: Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif; fill:#111827; }
+    .title { font-size:22px; font-weight:700; }
+    .layer { font-size:12px; font-weight:700; letter-spacing:.08em; fill:#6b7280; }
+    .label { font-size:14px; font-weight:600; }
+    .sub { font-size:12px; fill:#6b7280; }
+    .box { fill:#fff; stroke:#d1d5db; stroke-width:1.5; }
+    .blue { fill:#eff6ff; stroke:#93c5fd; }
+    .green { fill:#f0fdf4; stroke:#86efac; }
+    .purple { fill:#faf5ff; stroke:#d8b4fe; }
+    .orange { fill:#fff7ed; stroke:#fdba74; }
+    .teal { fill:#f0fdfa; stroke:#5eead4; }
+  </style>
+  <defs>
+    <marker id="blue-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#2563eb"/></marker>
+    <marker id="green-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#16a34a"/></marker>
+    <marker id="purple-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#9333ea"/></marker>
+  </defs>
+  <rect width="1200" height="780" fill="#fff"/>
+  <text x="40" y="38" class="title">Cube Data Agent 当前 POC 架构</text>
+  <text x="40" y="61" class="sub">LangGraph 负责对话编排，Cube 是唯一数据入口，PostgreSQL 是数据源</text>
+
+  <rect x="30" y="82" width="1140" height="92" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
+  <text x="48" y="104" class="layer">INPUT / API</text>
+  <rect x="70" y="120" width="190" height="38" rx="8" class="box blue"/><text x="165" y="144" text-anchor="middle" class="label">用户 / CLI / 前端</text>
+  <rect x="430" y="120" width="230" height="38" rx="8" class="box blue"/><text x="545" y="144" text-anchor="middle" class="label">FastAPI + SSE</text>
+  <rect x="830" y="120" width="240" height="38" rx="8" class="box purple"/><text x="950" y="144" text-anchor="middle" class="label">JWT / 角色 / 区域权限</text>
+  <path d="M260 139 H430" stroke="#2563eb" stroke-width="2" marker-end="url(#blue-arrow)"/>
+  <path d="M660 139 H830" stroke="#9333ea" stroke-width="2" marker-end="url(#purple-arrow)"/>
+
+  <rect x="30" y="198" width="1140" height="260" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
+  <text x="48" y="220" class="layer">AGENT ORCHESTRATION</text>
+  <rect x="70" y="246" width="190" height="76" rx="8" class="box purple"/><text x="165" y="273" text-anchor="middle" class="label">LangGraph</text><text x="165" y="296" text-anchor="middle" class="sub">线程状态 / Checkpoint</text>
+  <rect x="330" y="246" width="180" height="76" rx="8" class="box blue"/><text x="420" y="273" text-anchor="middle" class="label">理解问题</text><text x="420" y="296" text-anchor="middle" class="sub">AnalysisPlan</text>
+  <rect x="560" y="246" width="180" height="76" rx="8" class="box blue"/><text x="650" y="273" text-anchor="middle" class="label">选择 Skill</text><text x="650" y="296" text-anchor="middle" class="sub">销售 / 库存 / 归因</text>
+  <rect x="790" y="246" width="180" height="76" rx="8" class="box blue"/><text x="880" y="273" text-anchor="middle" class="label">编译与校验</text><text x="880" y="296" text-anchor="middle" class="sub">白名单 / 限制 / 权限</text>
+  <rect x="330" y="354" width="180" height="76" rx="8" class="box green"/><text x="420" y="381" text-anchor="middle" class="label">执行 Cube</text><text x="420" y="404" text-anchor="middle" class="sub">REST Query</text>
+  <rect x="560" y="354" width="180" height="76" rx="8" class="box green"/><text x="650" y="381" text-anchor="middle" class="label">确定性分析</text><text x="650" y="404" text-anchor="middle" class="sub">环比 / 贡献度</text>
+  <rect x="790" y="354" width="180" height="76" rx="8" class="box orange"/><text x="880" y="381" text-anchor="middle" class="label">生成回答</text><text x="880" y="404" text-anchor="middle" class="sub">中文解释 + 证据</text>
+  <path d="M260 284 H330" stroke="#2563eb" stroke-width="2" marker-end="url(#blue-arrow)"/>
+  <path d="M510 284 H560" stroke="#2563eb" stroke-width="2" marker-end="url(#blue-arrow)"/>
+  <path d="M740 284 H790" stroke="#2563eb" stroke-width="2" marker-end="url(#blue-arrow)"/>
+  <path d="M880 322 V354" stroke="#16a34a" stroke-width="2" marker-end="url(#green-arrow)"/>
+  <path d="M510 392 H560" stroke="#16a34a" stroke-width="2" marker-end="url(#green-arrow)"/>
+  <path d="M740 392 H790" stroke="#16a34a" stroke-width="2" marker-end="url(#green-arrow)"/>
+  <path d="M420 354 V322" stroke="#9333ea" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#purple-arrow)"/>
+
+  <rect x="30" y="482" width="1140" height="126" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
+  <text x="48" y="504" class="layer">SEMANTIC / MODEL / TOOLS</text>
+  <rect x="70" y="526" width="220" height="56" rx="8" class="box teal"/><text x="180" y="550" text-anchor="middle" class="label">Cube Adapter</text><text x="180" y="570" text-anchor="middle" class="sub">Catalog / Validator / Executor</text>
+  <rect x="350" y="526" width="220" height="56" rx="8" class="box purple"/><text x="460" y="550" text-anchor="middle" class="label">DeepSeek Flash</text><text x="460" y="570" text-anchor="middle" class="sub">规划 + 可选回答生成</text>
+  <rect x="630" y="526" width="220" height="56" rx="8" class="box orange"/><text x="740" y="550" text-anchor="middle" class="label">Skill 文档</text><text x="740" y="570" text-anchor="middle" class="sub">sales / inventory / root-cause</text>
+  <rect x="910" y="526" width="200" height="56" rx="8" class="box purple"/><text x="1010" y="550" text-anchor="middle" class="label">SQLite</text><text x="1010" y="570" text-anchor="middle" class="sub">Checkpoint + Audit</text>
+  <path d="M420 430 V526" stroke="#16a34a" stroke-width="2" marker-end="url(#green-arrow)"/>
+  <path d="M650 430 V526" stroke="#9333ea" stroke-width="2" marker-end="url(#purple-arrow)"/>
+  <path d="M165 322 V526" stroke="#9333ea" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#purple-arrow)"/>
+
+  <rect x="30" y="632" width="1140" height="116" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
+  <text x="48" y="654" class="layer">DATA PLANE</text>
+  <rect x="110" y="680" width="250" height="48" rx="8" class="box green"/><text x="235" y="709" text-anchor="middle" class="label">PostgreSQL 16</text>
+  <rect x="475" y="680" width="250" height="48" rx="8" class="box green"/><text x="600" y="709" text-anchor="middle" class="label">Cube API + CubeStore</text>
+  <rect x="840" y="680" width="250" height="48" rx="8" class="box orange"/><text x="965" y="709" text-anchor="middle" class="label">sales / inventory Views</text>
+  <path d="M600 582 V680" stroke="#16a34a" stroke-width="2" marker-end="url(#green-arrow)"/>
+  <path d="M360 704 H475" stroke="#16a34a" stroke-width="2" marker-end="url(#green-arrow)"/>
+  <path d="M725 704 H840" stroke="#16a34a" stroke-width="2" marker-end="url(#green-arrow)"/>
+  <text x="48" y="770" class="sub">蓝色：请求与编排　绿色：数据查询与结果　紫色：模型 / 状态 / 权限　橙色：业务语义与输出</text>
+</svg>

@@ -119,7 +119,112 @@ flowchart TB
     LOAD --> VIEWS --> MODEL --> POLICY --> DB
 ```
 
-### 3.1 组件说明
+当前 LangGraph 流程图：
+
+![LangGraph Data Agent 流程图](assets/cube-data-agent-langgraph-流程图.png)
+
+矢量版本：[cube-data-agent-langgraph-流程图.svg](assets/cube-data-agent-langgraph-流程图.svg)
+
+### 3.1 真实对话联调记录
+
+以下记录于 2026-08-21 在 `conda activate xxt` 环境执行，使用 `.env` 中配置的 DeepSeek、运行中的 Cube API 和 PostgreSQL 数据。文档只保留业务输入、路由、查询摘要和结果，不包含任何密钥。
+
+#### 示例 A：销售额单指标查询
+
+用户：
+
+> 查询 2026 年 7 月销售额
+
+实际 LangGraph 结果：
+
+```text
+selected_skill = sales_analytics
+intent = metric_lookup
+Cube query count = 1
+measure = sales.net_revenue
+time range = 2026-07-01 ~ 2026-07-31
+```
+
+Cube 返回：
+
+```text
+sales.net_revenue = 576508.00
+```
+
+DeepSeek 最终回答：2026 年 7 月销售额为 576,508.00 元，口径为净收入，按月汇总。
+
+#### 示例 B：库存 Skill 路由
+
+用户：
+
+> 查询 2026 年 7 月可用库存
+
+实际 LangGraph 结果：
+
+```text
+selected_skill = inventory_analytics
+intent = metric_lookup
+Cube query count = 1
+measure = inventory.stock_available
+time range = 2026-07-01 ~ 2026-07-31
+```
+
+Cube 返回：
+
+```text
+inventory.stock_available = 53152
+```
+
+#### 示例 C：多轮筛选替换
+
+第一轮：
+
+> 查询 2026 年 7 月销售额
+
+第二轮：
+
+> 换成华东看看
+
+实际状态变更：
+
+```text
+turn_operation = replace_filter
+field = region
+value = 华东
+filters = sales.region equals 华东
+```
+
+Cube 返回华东区域销售额：
+
+```text
+sales.net_revenue = 146744.00
+```
+
+#### 示例 D：根因问题与事实校验
+
+用户：
+
+> 2026 年 7 月销售额为什么比 6 月低？
+
+实际 LangGraph 结果：
+
+```text
+selected_skill = root_cause_analysis
+intent = root_cause
+Cube query count = 6
+```
+
+确定性分析结果：
+
+```text
+7月销售额 = 576508.00
+6月销售额 = 554400.00
+环比变化 = +3.99%
+```
+
+因此 Agent 没有顺着用户的“比 6 月低”直接编造下降原因，而是指出：当前数据实际显示 7 月比 6 月高 3.99%。这也是该流程中“Cube 查询 + Python 计算 + EvidencePack + LLM 解释”的真实效果。
+
+### 3.2 组件说明
 
 | 组件 | 责任 | 不承担的责任 |
 |---|---|---|
@@ -671,6 +776,16 @@ Database：原始数据存储和计算
 ---
 
 ## 17. 本地实现状态（2026-08-21）
+
+### LangGraph 流程增强（当前迭代）
+
+- 主图增加 `classify_turn` 与 `apply_turn_operation` 节点，支持新查询、筛选替换、维度下钻、根因追问和重置。
+- State Contract 集中定义在 `app/state.py`，包含计划、解析结果、Cube 查询、证据和回答等阶段字段。
+- 销售、库存、根因分析已接入独立 LangGraph 子图，Cube 继续作为稳定的数据执行工具。
+- Cube Tool 增加带 `tool_call_id` 与查询摘要的受治理执行入口。
+- 分析阶段增加 `EvidencePack`，回答可以回放到查询、时间范围和关键数值。
+- SSE 增加 `run_id`、节点名和 `answering` 事件；新增 LangGraph 路由评测样例。
+- 本轮不修改 Cube 模型、PostgreSQL、Docker、JWT 和 `.env`。
 
 当前 POC 已在 `conda activate xxt` 环境中实现首个可运行闭环：
 

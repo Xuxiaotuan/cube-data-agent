@@ -1,33 +1,23 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Callable, TypedDict
+from typing import Any, Callable
 
 from langchain_core.language_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
 
 from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClient
-from app.cube.contracts import AnalysisPlan, CubeFilter, ResolvedPlan
+from app.cube.contracts import AnalysisPlan, BusinessFilter, CubeFilter, CubeQuery, EvidencePack, ResolvedPlan
 from app.cube.query import CubeQueryCompiler, CubeQueryValidator
+from app.cube.tools import CubeTools
 from app.analysis.calculations import contribution, decimal, percent_change
 from app.analysis.root_cause import build_root_cause_queries
-
-
-class AgentState(TypedDict, total=False):
-    question: str
-    semantic_context: dict[str, Any]
-    analysis_plan: AnalysisPlan
-    selected_skill: str
-    resolved_plan: ResolvedPlan
-    cube_query: dict[str, Any]
-    cube_queries: list[dict[str, Any]]
-    cube_result: dict[str, Any]
-    cube_results: dict[str, dict[str, Any]]
-    answer: str
-    evidence: dict[str, Any]
-    error: dict[str, str]
-    needs_clarification: bool
+from app.state import AgentState
+from app.agent.turn_operations import classify_turn_operation
+from app.agent.subgraphs.inventory import build_inventory_subgraph
+from app.agent.subgraphs.root_cause import build_root_cause_subgraph
+from app.agent.subgraphs.sales import build_sales_subgraph
 
 
 PLANNER_SYSTEM = """你是一个受治理的数据分析计划器。只输出符合 schema 的 AnalysisPlan。
@@ -77,6 +67,14 @@ def build_sales_graph(
     structured_llm = None if planner else llm.with_structured_output(AnalysisPlan, method="function_calling")
     compiler = CubeQueryCompiler()
     validator = CubeQueryValidator(catalog, allowed_views)
+    cube_tools = CubeTools(cube_client, catalog, allowed_views)
+    sales_subgraph = build_sales_subgraph()
+    inventory_subgraph = build_inventory_subgraph()
+    root_cause_subgraph = build_root_cause_subgraph()
+
+    def classify_turn(state: AgentState) -> AgentState:
+        context = state.get("semantic_context", {})
+        return {"turn_operation": classify_turn_operation(state["question"], context)}
 
     def understand_question(state: AgentState) -> AgentState:
         if planner:
@@ -87,6 +85,36 @@ def build_sales_graph(
                 ("human", f"当前问题：{state['question']}\n已确认上下文：{state.get('semantic_context', {})}"),
             ]
             plan = structured_llm.invoke(messages)
+        return {"analysis_plan": plan}
+
+    def apply_turn_operation(state: AgentState) -> AgentState:
+        operation = state.get("turn_operation")
+        plan = state["analysis_plan"]
+        if operation is None or operation.kind in {"new_query", "clarify"}:
+            return {}
+        if operation.kind == "reset":
+            return {"semantic_context": {}}
+        if operation.intent == "root_cause":
+            plan = plan.model_copy(update={"intent": "root_cause"})
+        if operation.kind == "replace_filter" and operation.field:
+            aliases = {
+                "region": {"region", "地区", "区域"},
+                "channel": {"channel", "渠道"},
+                "product_category": {"product_category", "类目"},
+            }
+            removable = aliases.get(operation.field, {operation.field})
+            filters = [
+                item for item in plan.filters
+                if item.field not in removable and item.field.rsplit(".", 1)[-1] not in removable
+            ]
+            filters.append(BusinessFilter(field=operation.field, operator="equals", values=operation.values))
+            plan = plan.model_copy(update={"filters": filters})
+        if operation.kind == "drilldown" and operation.values:
+            dimensions = list(plan.dimension_concepts)
+            for value in operation.values:
+                if value not in dimensions:
+                    dimensions.append(value)
+            plan = plan.model_copy(update={"dimension_concepts": dimensions})
         return {"analysis_plan": plan}
 
     def select_skill(state: AgentState) -> AgentState:
@@ -126,7 +154,8 @@ def build_sales_graph(
     async def execute_cube_query(state: AgentState) -> AgentState:
         results = {}
         for item in state["cube_queries"]:
-            results[item["name"]] = await cube_client.load(item["query"])
+            query = CubeQuery.model_validate(item["query"])
+            results[item["name"]] = await cube_tools.execute_cube_query(query)
         return {"cube_result": results["main"] if "main" in results else results.get("current", {}), "cube_results": results}
 
     def analyze_results(state: AgentState) -> AgentState:
@@ -167,7 +196,27 @@ def build_sales_graph(
                     "drivers": drivers,
                 },
             }
-        return {"evidence": evidence}
+        plan = state["analysis_plan"]
+        if plan.date_range:
+            time_range = [plan.date_range[0].isoformat(), plan.date_range[1].isoformat()]
+        else:
+            time_range = []
+        raw_data = evidence.get("data", [])
+        if isinstance(raw_data, list):
+            key_values = raw_data[0] if raw_data else {}
+            calculations = {}
+        else:
+            key_values = raw_data.get("current", {}) if isinstance(raw_data, dict) else {}
+            calculations = raw_data if isinstance(raw_data, dict) else {}
+        evidence_pack = EvidencePack(
+            intent=plan.intent,
+            query_summary={"query": evidence.get("query")},
+            row_count=evidence.get("row_count", 0),
+            key_values=key_values,
+            calculations=calculations,
+            time_range=time_range,
+        )
+        return {"evidence": evidence, "evidence_pack": evidence_pack}
 
     def compose_answer(state: AgentState) -> AgentState:
         data = state["evidence"]["data"]
@@ -194,17 +243,24 @@ def build_sales_graph(
         }
 
     builder = StateGraph(AgentState)
+    builder.add_node("classify_turn", classify_turn)
     builder.add_node("understand_question", understand_question)
+    builder.add_node("apply_turn_operation", apply_turn_operation)
     builder.add_node("select_skill", select_skill)
     builder.add_node("clarify", clarify)
     builder.add_node("resolve_members", resolve_members)
     builder.add_node("compile_and_validate", compile_and_validate)
     builder.add_node("execute_cube_query", execute_cube_query)
     builder.add_node("analyze_results", analyze_results)
+    builder.add_node("sales_analytics", sales_subgraph)
+    builder.add_node("inventory_analytics", inventory_subgraph)
+    builder.add_node("root_cause_analysis", root_cause_subgraph)
     builder.add_node("compose_answer", compose_answer)
-    builder.add_edge(START, "understand_question")
+    builder.add_edge(START, "classify_turn")
+    builder.add_edge("classify_turn", "understand_question")
+    builder.add_edge("understand_question", "apply_turn_operation")
     builder.add_conditional_edges(
-        "understand_question",
+        "apply_turn_operation",
         route_after_understand,
         {"clarify": "clarify", "select_skill": "select_skill"},
     )
@@ -213,7 +269,18 @@ def build_sales_graph(
     builder.add_edge("resolve_members", "compile_and_validate")
     builder.add_edge("compile_and_validate", "execute_cube_query")
     builder.add_edge("execute_cube_query", "analyze_results")
-    builder.add_edge("analyze_results", "compose_answer")
+    builder.add_conditional_edges(
+        "analyze_results",
+        lambda state: state["selected_skill"],
+        {
+            "sales_analytics": "sales_analytics",
+            "inventory_analytics": "inventory_analytics",
+            "root_cause_analysis": "root_cause_analysis",
+        },
+    )
+    builder.add_edge("sales_analytics", "compose_answer")
+    builder.add_edge("inventory_analytics", "compose_answer")
+    builder.add_edge("root_cause_analysis", "compose_answer")
     builder.add_edge("compose_answer", END)
     return builder.compile(checkpointer=checkpointer)
 

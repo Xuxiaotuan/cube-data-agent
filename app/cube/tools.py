@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClient
@@ -35,6 +36,20 @@ class CubeTools:
     async def execute_cube_query(self, query: CubeQuery) -> dict[str, Any]:
         body = self.validate_cube_query(query)
         return await self.client.load(body)
+
+    async def execute_cube_query_with_metadata(self, query: CubeQuery) -> dict[str, Any]:
+        body = self.validate_cube_query(query)
+        result = await self.client.load(body)
+        return {
+            "tool": "execute_cube_query",
+            "tool_call_id": f"cube_{uuid4().hex}",
+            "query_summary": {
+                "measures": body.get("measures", []),
+                "dimensions": body.get("dimensions", []),
+                "timeDimensions": body.get("timeDimensions", []),
+            },
+            "data": result.get("data", []),
+        }
 
     async def get_dimension_values(self, member: str, limit: int = 100) -> list[str]:
         view = member.split(".", 1)[0]

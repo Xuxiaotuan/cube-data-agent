@@ -23,6 +23,12 @@ uvicorn app.api:app --reload
 
 The first runnable vertical slice is a sales query through Cube's REST API. The agent never connects to PostgreSQL directly.
 
+## Architecture and real conversations
+
+- [完整技术方案与真实对话示例](docs/data-agent-cube-poc-技术方案.md)
+- [当前架构图](docs/assets/cube-data-agent-当前架构.png)
+- [LangGraph 流程图](docs/assets/cube-data-agent-langgraph-流程图.png)
+
 ## Local services
 
 | Service | Address | Purpose |

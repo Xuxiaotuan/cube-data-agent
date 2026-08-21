@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -33,6 +33,36 @@ class AnalysisPlan(BaseModel):
     filters: list[BusinessFilter] = Field(default_factory=list)
     limit: int = 100
     reason: str = ""
+
+
+class TurnOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["new_query", "replace_filter", "extend_filter", "drilldown", "reset", "clarify"]
+    field: str | None = None
+    values: list[str] = Field(default_factory=list)
+    intent: str | None = None
+
+
+class AnalysisResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    facts: list[dict] = Field(default_factory=list)
+    calculations: dict = Field(default_factory=dict)
+    evidence: dict = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class EvidencePack(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    intent: str
+    query_summary: dict[str, Any] = Field(default_factory=dict)
+    row_count: int = 0
+    key_values: dict[str, Any] = Field(default_factory=dict)
+    calculations: dict[str, Any] = Field(default_factory=dict)
+    time_range: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class CubeFilter(BaseModel):

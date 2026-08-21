@@ -18,6 +18,8 @@ def build_root_cause_queries(plan: ResolvedPlan) -> list[tuple[str, CubeQuery]]:
     if plan.date_range is None or plan.time_dimension is None:
         raise ValueError("root cause analysis requires a date range and time dimension")
     current_start, current_end = plan.date_range
+    if (current_start.year, current_start.month) != (current_end.year, current_end.month):
+        current_start = current_end.replace(day=1)
     previous_start, previous_end = previous_period(current_start, current_end)
     measures = [
         "sales.net_revenue",
@@ -27,7 +29,7 @@ def build_root_cause_queries(plan: ResolvedPlan) -> list[tuple[str, CubeQuery]]:
     queries: list[tuple[str, CubeQuery]] = []
     compiler = CubeQueryCompiler()
     for label, date_range in (("current", (current_start, current_end)), ("previous", (previous_start, previous_end))):
-        query_plan = plan.model_copy(update={"measures": measures, "date_range": date_range})
+        query_plan = plan.model_copy(update={"measures": measures, "dimensions": [], "date_range": date_range})
         queries.append((label, compiler.compile(query_plan)))
     for name, dimension in (("category", "sales.product_category"), ("channel", "sales.channel")):
         for period_name, date_range in (("current", (current_start, current_end)), ("previous", (previous_start, previous_end))):

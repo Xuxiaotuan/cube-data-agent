@@ -74,3 +74,24 @@ async def test_graph_persists_semantic_context_by_thread():
         second = await graph.ainvoke({"question": "继续查看"}, config)
         assert first["semantic_context"]["metric_concept"] == "销售额"
         assert second["semantic_context"]["date_range"] == ["2026-07-01", "2026-07-31"]
+
+
+@pytest.mark.asyncio
+async def test_graph_applies_region_replacement_to_follow_up():
+    plan = AnalysisPlan(
+        intent="metric_lookup",
+        metric_concept="销售额",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    graph = build_sales_graph(
+        llm=FakeChatModel(),
+        cube_client=FakeCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+    )
+    await graph.ainvoke({"question": "7月销售额是多少？"})
+    result = await graph.ainvoke({"question": "换成华东看看"})
+    assert result["turn_operation"].kind == "replace_filter"
+    assert len(result["cube_query"]["filters"]) == 1
+    assert result["cube_query"]["filters"][0]["values"] == ["华东"]
+    assert result["evidence_pack"].row_count == 1

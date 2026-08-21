@@ -63,6 +63,7 @@ class SemanticCatalog:
             "订单数": "order_count",
             "客单价": "average_order_value",
             "区域": "region",
+            "地区": "region",
             "渠道": "channel",
             "类目": "product_category",
             "商品": "product_name",

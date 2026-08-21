@@ -18,8 +18,8 @@
     <marker id="purple-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#9333ea"/></marker>
   </defs>
   <rect width="1200" height="780" fill="#fff"/>
-  <text x="40" y="38" class="title">Cube Data Agent 当前 POC 架构</text>
-  <text x="40" y="61" class="sub">LangGraph 负责对话编排，Cube 是唯一数据入口，PostgreSQL 是数据源</text>
+  <text x="40" y="38" class="title">Cube Data Agent 当前 LangGraph 架构</text>
+  <text x="40" y="61" class="sub">LangGraph 负责状态、路由与分析子图；Cube 是唯一数据入口</text>
 
   <rect x="30" y="82" width="1140" height="92" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
   <text x="48" y="104" class="layer">INPUT / API</text>
@@ -31,13 +31,13 @@
 
   <rect x="30" y="198" width="1140" height="260" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
   <text x="48" y="220" class="layer">AGENT ORCHESTRATION</text>
-  <rect x="70" y="246" width="190" height="76" rx="8" class="box purple"/><text x="165" y="273" text-anchor="middle" class="label">LangGraph</text><text x="165" y="296" text-anchor="middle" class="sub">线程状态 / Checkpoint</text>
-  <rect x="330" y="246" width="180" height="76" rx="8" class="box blue"/><text x="420" y="273" text-anchor="middle" class="label">理解问题</text><text x="420" y="296" text-anchor="middle" class="sub">AnalysisPlan</text>
-  <rect x="560" y="246" width="180" height="76" rx="8" class="box blue"/><text x="650" y="273" text-anchor="middle" class="label">选择 Skill</text><text x="650" y="296" text-anchor="middle" class="sub">销售 / 库存 / 归因</text>
-  <rect x="790" y="246" width="180" height="76" rx="8" class="box blue"/><text x="880" y="273" text-anchor="middle" class="label">编译与校验</text><text x="880" y="296" text-anchor="middle" class="sub">白名单 / 限制 / 权限</text>
-  <rect x="330" y="354" width="180" height="76" rx="8" class="box green"/><text x="420" y="381" text-anchor="middle" class="label">执行 Cube</text><text x="420" y="404" text-anchor="middle" class="sub">REST Query</text>
-  <rect x="560" y="354" width="180" height="76" rx="8" class="box green"/><text x="650" y="381" text-anchor="middle" class="label">确定性分析</text><text x="650" y="404" text-anchor="middle" class="sub">环比 / 贡献度</text>
-  <rect x="790" y="354" width="180" height="76" rx="8" class="box orange"/><text x="880" y="381" text-anchor="middle" class="label">生成回答</text><text x="880" y="404" text-anchor="middle" class="sub">中文解释 + 证据</text>
+  <rect x="70" y="246" width="190" height="76" rx="8" class="box purple"/><text x="165" y="273" text-anchor="middle" class="label">LangGraph State</text><text x="165" y="296" text-anchor="middle" class="sub">状态 / Checkpoint</text>
+  <rect x="330" y="246" width="180" height="76" rx="8" class="box blue"/><text x="420" y="273" text-anchor="middle" class="label">多轮操作 + 理解</text><text x="420" y="296" text-anchor="middle" class="sub">AnalysisPlan</text>
+  <rect x="560" y="246" width="180" height="76" rx="8" class="box blue"/><text x="650" y="273" text-anchor="middle" class="label">Skill 路由</text><text x="650" y="296" text-anchor="middle" class="sub">销售 / 库存 / 归因</text>
+  <rect x="790" y="246" width="180" height="76" rx="8" class="box blue"/><text x="880" y="273" text-anchor="middle" class="label">解析 / 编译 / 校验</text><text x="880" y="296" text-anchor="middle" class="sub">白名单 / 限制</text>
+  <rect x="330" y="354" width="180" height="76" rx="8" class="box green"/><text x="420" y="381" text-anchor="middle" class="label">CubeTools</text><text x="420" y="404" text-anchor="middle" class="sub">受治理查询入口</text>
+  <rect x="560" y="354" width="180" height="76" rx="8" class="box green"/><text x="650" y="381" text-anchor="middle" class="label">Skill 子图</text><text x="650" y="404" text-anchor="middle" class="sub">确定性分析 / 证据</text>
+  <rect x="790" y="354" width="180" height="76" rx="8" class="box orange"/><text x="880" y="381" text-anchor="middle" class="label">EvidencePack</text><text x="880" y="404" text-anchor="middle" class="sub">中文回答 + 可回放</text>
   <path d="M260 284 H330" stroke="#2563eb" stroke-width="2" marker-end="url(#blue-arrow)"/>
   <path d="M510 284 H560" stroke="#2563eb" stroke-width="2" marker-end="url(#blue-arrow)"/>
   <path d="M740 284 H790" stroke="#2563eb" stroke-width="2" marker-end="url(#blue-arrow)"/>

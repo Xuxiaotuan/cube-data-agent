@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" width="1200" height="900">
+  <style>
+    text { font-family: Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif; fill:#111827; }
+    .title { font-size:22px; font-weight:700; }
+    .sub { font-size:12px; fill:#6b7280; }
+    .lane { font-size:12px; font-weight:700; letter-spacing:.08em; fill:#6b7280; }
+    .label { font-size:14px; font-weight:600; }
+    .small { font-size:11px; fill:#6b7280; }
+    .node { fill:#eff6ff; stroke:#93c5fd; stroke-width:1.5; }
+    .tool { fill:#f0fdfa; stroke:#5eead4; stroke-width:1.5; }
+    .skill { fill:#faf5ff; stroke:#d8b4fe; stroke-width:1.5; }
+    .result { fill:#fff7ed; stroke:#fdba74; stroke-width:1.5; }
+    .decision { fill:#f9fafb; stroke:#9ca3af; stroke-width:1.5; }
+  </style>
+  <defs>
+    <marker id="a" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#2563eb"/></marker>
+    <marker id="g" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#16a34a"/></marker>
+    <marker id="p" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#9333ea"/></marker>
+  </defs>
+  <rect width="1200" height="900" fill="#fff"/>
+  <text x="40" y="38" class="title">LangGraph Data Agent 当前流程图</text>
+  <text x="40" y="61" class="sub">真实执行路径：结构化计划 → CubeTools → Skill 子图 → EvidencePack → 回答</text>
+
+  <rect x="35" y="88" width="1130" height="115" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
+  <text x="55" y="112" class="lane">INPUT</text>
+  <rect x="85" y="137" width="200" height="42" rx="8" class="node"/><text x="185" y="163" text-anchor="middle" class="label">用户问题</text>
+  <rect x="500" y="137" width="210" height="42" rx="8" class="node"/><text x="605" y="163" text-anchor="middle" class="label">FastAPI + SSE</text>
+  <rect x="915" y="137" width="180" height="42" rx="8" class="node"/><text x="1005" y="163" text-anchor="middle" class="label">thread_id</text>
+  <path d="M285 158 H500" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M710 158 H915" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="35" y="228" width="1130" height="300" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
+  <text x="55" y="252" class="lane">LANGGRAPH MAIN GRAPH</text>
+  <rect x="80" y="280" width="185" height="62" rx="8" class="node"/><text x="172" y="307" text-anchor="middle" class="label">classify_turn</text><text x="172" y="326" text-anchor="middle" class="small">新查询 / 替换 / 下钻 / 重置</text>
+  <rect x="315" y="280" width="185" height="62" rx="8" class="node"/><text x="407" y="307" text-anchor="middle" class="label">understand_question</text><text x="407" y="326" text-anchor="middle" class="small">DeepSeek → AnalysisPlan</text>
+  <rect x="550" y="280" width="185" height="62" rx="8" class="node"/><text x="642" y="307" text-anchor="middle" class="label">apply_turn_operation</text><text x="642" y="326" text-anchor="middle" class="small">合并多轮上下文</text>
+  <polygon points="865,280 960,311 865,342 770,311" class="decision"/><text x="865" y="316" text-anchor="middle" class="label">需要澄清？</text>
+  <rect x="995" y="280" width="130" height="62" rx="8" class="result"/><text x="1060" y="307" text-anchor="middle" class="label">clarify</text><text x="1060" y="326" text-anchor="middle" class="small">补充时间范围</text>
+  <path d="M265 311 H315" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M500 311 H550" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M735 311 H770" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M960 311 H995" stroke="#9333ea" stroke-width="2" marker-end="url(#p)"/><text x="978" y="299" class="small">是</text>
+  <rect x="215" y="400" width="185" height="62" rx="8" class="node"/><text x="307" y="427" text-anchor="middle" class="label">select_skill</text><text x="307" y="446" text-anchor="middle" class="small">销售 / 库存 / 根因</text>
+  <rect x="450" y="400" width="185" height="62" rx="8" class="node"/><text x="542" y="427" text-anchor="middle" class="label">resolve_members</text><text x="542" y="446" text-anchor="middle" class="small">Semantic Catalog</text>
+  <rect x="685" y="400" width="185" height="62" rx="8" class="node"/><text x="777" y="427" text-anchor="middle" class="label">compile_and_validate</text><text x="777" y="446" text-anchor="middle" class="small">Cube Query 白名单</text>
+  <path d="M865 342 V370 H307 V400" stroke="#2563eb" stroke-width="2" fill="none" marker-end="url(#a)"/><text x="880" y="365" class="small">否</text>
+  <path d="M400 431 H450" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M635 431 H685" stroke="#2563eb" stroke-width="2" marker-end="url(#a)"/>
+
+  <rect x="35" y="553" width="1130" height="170" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
+  <text x="55" y="577" class="lane">CUBE TOOL + SKILL SUBGRAPHS</text>
+  <rect x="125" y="610" width="210" height="62" rx="8" class="tool"/><text x="230" y="637" text-anchor="middle" class="label">CubeTools</text><text x="230" y="656" text-anchor="middle" class="small">validate → execute → metadata</text>
+  <rect x="430" y="610" width="180" height="62" rx="8" class="skill"/><text x="520" y="637" text-anchor="middle" class="label">sales_analytics</text><text x="520" y="656" text-anchor="middle" class="small">指标 / 趋势 / 拆分</text>
+  <rect x="660" y="610" width="180" height="62" rx="8" class="skill"/><text x="750" y="637" text-anchor="middle" class="label">inventory_analytics</text><text x="750" y="656" text-anchor="middle" class="small">库存快照</text>
+  <rect x="890" y="610" width="180" height="62" rx="8" class="skill"/><text x="980" y="637" text-anchor="middle" class="label">root_cause_analysis</text><text x="980" y="656" text-anchor="middle" class="small">六组证据查询</text>
+  <path d="M777 462 V500 H230 V610" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#g)"/>
+  <path d="M335 630 H430" stroke="#16a34a" stroke-width="2" marker-end="url(#g)"/>
+  <path d="M335 650 H390 V690 H620 V641 H660" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#g)"/>
+  <path d="M335 662 H375 V705 H850 V641 H890" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#g)"/>
+
+  <rect x="35" y="748" width="1130" height="112" rx="10" fill="#f9fafb" stroke="#e5e7eb"/>
+  <text x="55" y="772" class="lane">RESULT</text>
+  <rect x="215" y="802" width="220" height="42" rx="8" class="result"/><text x="325" y="828" text-anchor="middle" class="label">analyze_results</text>
+  <rect x="490" y="802" width="220" height="42" rx="8" class="result"/><text x="600" y="828" text-anchor="middle" class="label">EvidencePack</text>
+  <rect x="765" y="802" width="220" height="42" rx="8" class="result"/><text x="875" y="828" text-anchor="middle" class="label">compose_answer</text>
+  <path d="M520 672 V760 H325 V802" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#g)"/>
+  <path d="M435 823 H490" stroke="#9333ea" stroke-width="2" marker-end="url(#p)"/>
+  <path d="M710 823 H765" stroke="#9333ea" stroke-width="2" marker-end="url(#p)"/>
+  <text x="55" y="884" class="sub">蓝色：主图编排　绿色：Cube 工具与业务子图　紫色：澄清、证据和回答</text>
+</svg>

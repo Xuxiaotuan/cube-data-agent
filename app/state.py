@@ -1,9 +1,31 @@
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator, TypedDict
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+from app.cube.contracts import AnalysisPlan, AnalysisResult, EvidencePack, ResolvedPlan, TurnOperation
+
+
+class AgentState(TypedDict, total=False):
+    question: str
+    conversation_context: dict[str, Any]
+    semantic_context: dict[str, Any]
+    turn_operation: TurnOperation
+    analysis_plan: AnalysisPlan
+    selected_skill: str
+    resolved_plan: ResolvedPlan
+    cube_query: dict[str, Any]
+    cube_queries: list[dict[str, Any]]
+    cube_result: dict[str, Any]
+    cube_results: dict[str, dict[str, Any]]
+    analysis_result: AnalysisResult
+    evidence_pack: EvidencePack
+    answer: str
+    evidence: dict[str, Any]
+    error: dict[str, str]
+    needs_clarification: bool
 
 
 @contextmanager

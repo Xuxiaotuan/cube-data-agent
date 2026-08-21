@@ -66,15 +66,15 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
     async def event_stream() -> AsyncIterator[str]:
         run_id = f"run_{uuid4().hex}"
         started = time.perf_counter()
-        yield sse("planning", {"thread_id": thread_id})
+        yield sse("planning", {"run_id": run_id, "thread_id": thread_id, "node": "understand_question"})
         try:
             principal = principal_from_request(request)
             token = create_cube_token(get_settings(), principal)
-            yield sse("querying", {})
+            yield sse("querying", {"run_id": run_id, "node": "execute_cube_query"})
             with request.app.state.cube_client.token_context(token):
                 result = await graph.ainvoke({"question": body.question}, config)
             if result.get("needs_clarification"):
-                yield sse("clarification", {"answer": result["answer"]})
+                yield sse("clarification", {"run_id": run_id, "node": "clarify", "answer": result["answer"]})
                 return
             request.app.state.audit.record(
                 run_id=run_id,
@@ -85,8 +85,14 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 latency_ms=round((time.perf_counter() - started) * 1000),
                 result_row_count=result["evidence"]["row_count"],
             )
-            yield sse("analyzing", {"row_count": result["evidence"]["row_count"]})
+            yield sse("analyzing", {
+                "run_id": run_id,
+                "node": result.get("selected_skill", "analyze_results"),
+                "row_count": result["evidence"]["row_count"],
+            })
+            yield sse("answering", {"run_id": run_id, "node": "compose_answer"})
             yield sse("completed", {
+                "run_id": run_id,
                 "answer": result["answer"],
                 "evidence": result["evidence"],
                 "semantic_context": result.get("semantic_context", {}),
@@ -98,7 +104,7 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 latency_ms=round((time.perf_counter() - started) * 1000),
                 result_row_count=None, error_code=exc.code,
             )
-            yield sse("failed", {"code": exc.code, "message": str(exc)})
+            yield sse("failed", {"run_id": run_id, "code": exc.code, "message": str(exc)})
         except Exception as exc:  # the stream must always close with a safe error
             request.app.state.audit.record(
                 run_id=run_id, thread_id=thread_id, query={}, skill=None,
@@ -106,6 +112,6 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 latency_ms=round((time.perf_counter() - started) * 1000),
                 result_row_count=None, error_code="AGENT_ERROR",
             )
-            yield sse("failed", {"code": "AGENT_ERROR", "message": str(exc)})
+            yield sse("failed", {"run_id": run_id, "code": "AGENT_ERROR", "message": str(exc)})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

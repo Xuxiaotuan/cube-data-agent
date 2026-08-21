@@ -1,0 +1,8 @@
+[
+  {"question": "查询2026年7月销售额", "expected_skill": "sales_analytics"},
+  {"question": "查询2026年7月可用库存", "expected_skill": "inventory_analytics"},
+  {"question": "7月销售额为什么下降", "expected_operation": "drilldown", "expected_intent": "root_cause"},
+  {"question": "换成华东看看", "expected_operation": "replace_filter"},
+  {"question": "再按渠道拆分", "expected_operation": "drilldown"},
+  {"question": "重置上下文", "expected_operation": "reset"}
+]

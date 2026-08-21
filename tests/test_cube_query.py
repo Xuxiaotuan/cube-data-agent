@@ -33,6 +33,10 @@ def test_compiler_emits_cube_rest_query():
     assert query.model_dump(by_alias=True)["timeDimensions"][0]["dateRange"] == ["2026-07-01", "2026-07-31"]
 
 
+def test_catalog_resolves_di_qu_to_region():
+    assert catalog().resolve_concept("sales", "地区", "dimension") == "sales.region"
+
+
 def test_validator_rejects_unknown_member():
     validator = CubeQueryValidator(catalog(), {"sales"})
     query = CubeQuery(measures=["sales.unknown"])

@@ -2,7 +2,8 @@ from datetime import date
 from decimal import Decimal
 
 from app.analysis.calculations import contribution, percent_change, top_contributors
-from app.analysis.root_cause import previous_period
+from app.analysis.root_cause import build_root_cause_queries, previous_period
+from app.cube.contracts import ResolvedPlan
 
 
 def test_percent_change_handles_zero_baseline():
@@ -26,3 +27,17 @@ def test_previous_period_keeps_calendar_month_boundaries():
         date(2026, 6, 1),
         date(2026, 6, 30),
     )
+
+
+def test_root_cause_normalizes_two_month_question_to_last_month():
+    plan = ResolvedPlan(
+        view="sales",
+        measures=["sales.net_revenue"],
+        dimensions=["sales.order_date"],
+        time_dimension="sales.order_date",
+        date_range=(date(2026, 6, 1), date(2026, 7, 31)),
+    )
+    queries = dict(build_root_cause_queries(plan))
+    assert queries["current"].time_dimensions[0].date_range == ["2026-07-01", "2026-07-31"]
+    assert queries["previous"].time_dimensions[0].date_range == ["2026-06-01", "2026-06-30"]
+    assert queries["current"].dimensions == []

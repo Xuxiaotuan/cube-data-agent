@@ -137,7 +137,7 @@ flowchart TB
 {"question":"查询2026年7月销售额"}
 ```
 
-内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill → resolve_members → compile_and_validate → CubeTools.execute_cube_query → sales_analytics → EvidencePack → compose_answer`
+内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill → resolve_members → compile_and_validate → CubeTools.execute_cube_query → ExecutorRegistry.generic_query → EvidencePack → compose_answer`
 
 用户：
 
@@ -169,7 +169,7 @@ DeepSeek 最终回答：2026 年 7 月销售额为 576,508.00 元，口径为净
 {"question":"查询2026年7月可用库存"}
 ```
 
-内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill(inventory_analytics) → resolve_members → compile_and_validate → CubeTools.execute_cube_query → inventory_analytics → EvidencePack → compose_answer`
+内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill(inventory_analytics) → resolve_members → compile_and_validate → CubeTools.execute_cube_query → ExecutorRegistry.generic_query → EvidencePack → compose_answer`
 
 用户：
 
@@ -203,7 +203,7 @@ POST http://localhost:8000/threads/demo-followup/messages
 {"question":"换成华东看看"}
 ```
 
-第二轮内部路径：`classify_turn(replace_filter) → understand_question → apply_turn_operation → select_skill → resolve_members → compile_and_validate → CubeTools.execute_cube_query → sales_analytics → EvidencePack → compose_answer`
+第二轮内部路径：`classify_turn(replace_filter) → understand_question → apply_turn_operation → select_skill → resolve_members → compile_and_validate → CubeTools.execute_cube_query → ExecutorRegistry.generic_query → EvidencePack → compose_answer`
 
 第一轮：
 
@@ -236,7 +236,7 @@ sales.net_revenue = 146744.00
 {"question":"2026年7月销售额为什么比6月低？"}
 ```
 
-内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill(root_cause_analysis) → resolve_members → compile_and_validate → CubeTools.execute_cube_query × 6 → root_cause_analysis → EvidencePack → compose_answer`
+内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill(root_cause_analysis) → resolve_members → compile_and_validate → CubeTools.execute_cube_query × 6 → ExecutorRegistry.driver_decomposition → EvidencePack → compose_answer`
 
 用户：
 
@@ -838,17 +838,17 @@ Database：原始数据存储和计算
 
 ---
 
-## 17. 本地实现状态（2026-08-21）
+## 17. 本地实现状态（2026-08-22）
 
-### LangGraph 流程增强（当前迭代）
+### LangGraph 流程增强（当前实现）
 
 - 主图增加 `classify_turn` 与 `apply_turn_operation` 节点，支持新查询、筛选替换、维度下钻、根因追问和重置。
 - State Contract 集中定义在 `app/state.py`，包含计划、解析结果、Cube 查询、证据和回答等阶段字段。
-- 销售、库存、根因分析已接入独立 LangGraph 子图，Cube 继续作为稳定的数据执行工具。
+- 销售、库存、根因分析统一通过 Executor Registry 执行，Cube 继续作为稳定的数据执行工具。
 - Cube Tool 增加带 `tool_call_id` 与查询摘要的受治理执行入口。
 - 分析阶段增加 `EvidencePack`，回答可以回放到查询、时间范围和关键数值。
 - SSE 已改为原生 `astream_events(version="v2")` 事件转发，保留 `run_id`、节点名、父子运行关系和 metadata；新增 LangGraph 路由评测样例。
-- 本轮不修改 Cube 模型、PostgreSQL、Docker、JWT 和 `.env`。
+- P3 已补齐生产身份边界、Query/Result 审计、Run Event、完整 Member 校验、共享 HTTP Client 和有界并发。
 
 ### Skill Registry
 

@@ -65,4 +65,4 @@
 - [x] Run the Cube/PostgreSQL smoke query.
 - [x] Run a real root-cause request with the configured recipe.
 - [x] Scan staged changes for secrets.
-- [ ] Commit only the implementation, tests, plan, and documentation changed for this task.
+- [x] Commit only the implementation, tests, plan, and documentation changed for this task.

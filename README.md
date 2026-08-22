@@ -63,7 +63,7 @@ Result Hash、Evidence References 和追加式 Run Event；Validator 会校验�
 和 Cube 禁止维度；FastAPI lifespan 复用共享 Cube HTTP Client，根因 Query Bundle 使用有界并发。
        → 多轮操作与问题理解 → Skill 路由
        → CubeTools → Cube API → PostgreSQL
-       → Skill 子图 → EvidencePack → 中文回答
+       → Executor Registry → EvidencePack → 中文回答
 ```
 
 ## LangGraph 流程图
@@ -95,7 +95,7 @@ POST http://localhost:8000/threads/demo-sales/messages
 ```text
 classify_turn → understand_question → apply_turn_operation
 → select_skill → resolve_members → compile_and_validate
-→ CubeTools.execute_cube_query → sales_analytics → EvidencePack → compose_answer
+→ CubeTools.execute_cube_query → ExecutorRegistry.generic_query → EvidencePack → compose_answer
 ```
 
 用户：
@@ -137,7 +137,7 @@ POST http://localhost:8000/threads/demo-inventory/messages
 ```text
 classify_turn → understand_question → apply_turn_operation
 → select_skill(inventory_analytics) → resolve_members → compile_and_validate
-→ CubeTools.execute_cube_query → inventory_analytics → EvidencePack → compose_answer
+→ CubeTools.execute_cube_query → ExecutorRegistry.generic_query → EvidencePack → compose_answer
 ```
 
 用户：
@@ -182,7 +182,7 @@ POST http://localhost:8000/threads/demo-followup/messages
 ```text
 classify_turn(replace_filter) → understand_question → apply_turn_operation
 → select_skill → resolve_members → compile_and_validate
-→ CubeTools.execute_cube_query → sales_analytics → EvidencePack → compose_answer
+→ CubeTools.execute_cube_query → ExecutorRegistry.generic_query → EvidencePack → compose_answer
 ```
 
 第一轮：
@@ -226,7 +226,7 @@ POST http://localhost:8000/threads/demo-root-cause/messages
 classify_turn → understand_question → apply_turn_operation
 → select_skill(root_cause_analysis) → resolve_members → compile_and_validate
 → CubeTools.execute_cube_query × 6 → root_cause_analysis
-→ EvidencePack → compose_answer
+→ ExecutorRegistry.driver_decomposition → EvidencePack → compose_answer
 ```
 
 用户：
@@ -263,7 +263,8 @@ Cube Query: 6 条
 
 ## Role-based smoke test
 
-The API defaults to an admin principal. To test the regional row filter, use ASCII region aliases:
+In development, the API defaults to an admin principal. Production requires an explicit `x-role`.
+To test the regional row filter, use ASCII region aliases:
 
 ```bash
 curl -N -H 'x-role: regional_manager' -H 'x-region: south' \

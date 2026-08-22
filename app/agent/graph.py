@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from typing import Any, Callable
 
@@ -60,6 +61,7 @@ def build_sales_graph(
     answerer: BaseChatModel | None = None,
     skill_registry: SkillRegistry | None = None,
     executor_registry: ExecutorRegistry | None = None,
+    max_query_concurrency: int = 3,
 ):
     allowed_views = set(catalog.views) if allowed_views is None else allowed_views
     skill_registry = skill_registry or SkillRegistry.from_directory()
@@ -213,10 +215,15 @@ def build_sales_graph(
         return {"cube_query": compiled[0]["query"], "cube_queries": compiled, "query_specs": compiled}
 
     async def execute_cube_query(state: AgentState) -> AgentState:
-        results = {}
-        for item in state["cube_queries"]:
-            query = CubeQuery.model_validate(item["query"])
-            results[item["name"]] = await cube_tools.execute_cube_query(query)
+        semaphore = asyncio.Semaphore(max_query_concurrency)
+
+        async def run_one(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+            async with semaphore:
+                query = CubeQuery.model_validate(item["query"])
+                return item["name"], await cube_tools.execute_cube_query(query)
+
+        pairs = await asyncio.gather(*(run_one(item) for item in state["cube_queries"]))
+        results = dict(pairs)
         return {"cube_result": results["main"] if "main" in results else results.get("current", {}), "cube_results": results}
 
     def analyze_results(state: AgentState) -> AgentState:

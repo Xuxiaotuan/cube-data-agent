@@ -6,6 +6,7 @@ import time
 from typing import Any, AsyncIterator
 from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -52,23 +53,24 @@ def _event_output(event: dict[str, Any]) -> dict[str, Any] | None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    cube_client = CubeClient(settings)
-    meta = await cube_client.get_meta()
-    catalog = SemanticCatalog.from_meta(meta)
-    chat_model = build_chat_model(settings)
-    async with async_sqlite_checkpointer("data/checkpoints.sqlite") as checkpointer:
-        app.state.graph = build_sales_graph(
-            llm=chat_model,
-            cube_client=cube_client,
-            catalog=catalog,
-            allowed_views={"sales", "inventory"},
-            checkpointer=checkpointer,
-            answerer=chat_model,
-        )
-        app.state.catalog = catalog
-        app.state.cube_client = cube_client
-        app.state.audit = AuditStore("data/audit.sqlite")
-        yield
+    async with httpx.AsyncClient(timeout=settings.cube_timeout_seconds) as http_client:
+        cube_client = CubeClient(settings, http_client=http_client)
+        meta = await cube_client.get_meta()
+        catalog = SemanticCatalog.from_meta(meta)
+        chat_model = build_chat_model(settings)
+        async with async_sqlite_checkpointer("data/checkpoints.sqlite") as checkpointer:
+            app.state.graph = build_sales_graph(
+                llm=chat_model,
+                cube_client=cube_client,
+                catalog=catalog,
+                allowed_views={"sales", "inventory"},
+                checkpointer=checkpointer,
+                answerer=chat_model,
+            )
+            app.state.catalog = catalog
+            app.state.cube_client = cube_client
+            app.state.audit = AuditStore("data/audit.sqlite")
+            yield
 
 
 app = FastAPI(title="Cube Data Agent", version="0.2.0", lifespan=lifespan)
@@ -110,10 +112,15 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 })
                 return
             evidence = final_state.get("evidence", {})
+            query_bundle = final_state.get("cube_queries") or [final_state.get("cube_query", {})]
+            result_bundle = final_state.get("cube_results") or evidence.get("data")
             request.app.state.audit.record(
                 run_id=run_id,
                 thread_id=thread_id,
                 query=final_state.get("cube_query", {}),
+                queries=query_bundle,
+                result=result_bundle,
+                evidence_refs=[item.get("name", "") for item in query_bundle],
                 skill=final_state.get("selected_skill"),
                 model_version=request.app.state.catalog.model_version,
                 latency_ms=round((time.perf_counter() - started) * 1000),

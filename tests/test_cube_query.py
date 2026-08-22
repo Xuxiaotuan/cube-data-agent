@@ -114,3 +114,32 @@ def test_validator_rejects_high_cardinality_dimension():
     validator = CubeQueryValidator(SemanticCatalog.from_meta(meta), {"sales"})
     with pytest.raises(QueryValidationError, match="high-cardinality"):
         validator.validate(CubeQuery(measures=["sales.net_revenue"], dimensions=["sales.product_name"]))
+
+
+def test_validator_rejects_unknown_time_dimension_and_order_member():
+    validator = CubeQueryValidator(catalog(), {"sales"})
+    with pytest.raises(QueryValidationError, match="member does not exist"):
+        validator.validate(CubeQuery(
+            measures=["sales.net_revenue"],
+            timeDimensions=[{"dimension": "sales.unknown", "dateRange": ["2026-07-01", "2026-07-31"]}],
+        ))
+    with pytest.raises(QueryValidationError, match="member does not exist"):
+        validator.validate(CubeQuery(
+            measures=["sales.net_revenue"],
+            order=[("sales.unknown", "desc")],
+        ))
+
+
+def test_validator_enforces_cube_forbidden_dimension_policy():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "sales", "type": "view",
+            "meta": {"ai_context": {"forbidden_dimensions": ["sales.region"]}},
+            "measures": [{"name": "sales.net_revenue"}],
+            "dimensions": [{"name": "sales.region", "type": "string"}],
+        }],
+    })
+    with pytest.raises(QueryValidationError, match="forbidden dimension"):
+        CubeQueryValidator(semantic, {"sales"}).validate(
+            CubeQuery(measures=["sales.net_revenue"], dimensions=["sales.region"])
+        )

@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     postgres_user: str = "analytics"
     postgres_password: str = "analytics"
 
+    @property
+    def allow_dev_admin(self) -> bool:
+        return self.app_env == "development"
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

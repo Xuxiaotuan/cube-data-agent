@@ -57,6 +57,10 @@ canonical Member ID 和 Cube 别名。LangGraph checkpoint 同时保存 canonica
 （例如 `sales.net_revenue`、`sales.region`），而 `semantic_context` 继续作为兼容投影。
 Skill 的 `SKILL.md` 会进入 Planner/Answerer 上下文，`analysis_patterns.yaml` 会参与默认
 指标、维度和粒度编译。
+
+P3 生产治理已启用：生产环境缺少 `x-role` 会拒绝请求；AuditStore 记录完整 Query Bundle、
+Result Hash、Evidence References 和追加式 Run Event；Validator 会校验时间维度、排序成员
+和 Cube 禁止维度；FastAPI lifespan 复用共享 Cube HTTP Client，根因 Query Bundle 使用有界并发。
        → 多轮操作与问题理解 → Skill 路由
        → CubeTools → Cube API → PostgreSQL
        → Skill 子图 → EvidencePack → 中文回答

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import jwt
 from fastapi import Request
 
-from app.config import Settings
+from app.config import Settings, get_settings
 
 
 @dataclass(frozen=True)
@@ -15,8 +15,13 @@ class Principal:
     region: str | None
 
 
-def principal_from_request(request: Request) -> Principal:
-    role = request.headers.get("x-role", "admin")
+def principal_from_request(request: Request, settings: Settings | None = None) -> Principal:
+    settings = settings or get_settings()
+    role = request.headers.get("x-role")
+    if role is None:
+        if not settings.allow_dev_admin:
+            raise ValueError("identity is required outside development")
+        role = "admin"
     region = request.headers.get("x-region")
     region = {"south": "华南", "east": "华东", "north": "华北", "west": "西部"}.get(region, region)
     if role == "regional_manager" and not region:

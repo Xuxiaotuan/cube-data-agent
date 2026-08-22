@@ -291,6 +291,11 @@ ID 和 `ai_context` 别名；checkpoint 保存 canonical `SemanticFrame`，并�
 `semantic_context` 兼容投影。Skill Registry 加载 `SKILL.md`，其 instructions 进入
 Planner/Answerer 上下文；`analysis_patterns.yaml` 参与默认 measures、dimensions 和
 granularity 的确定性编译。
+
+P3 生产治理：生产环境必须提供显式角色身份；AuditStore 保存 Query/Result Hash、查询数量、
+证据引用和追加式 Run Event；Query Validator 覆盖 measures、dimensions、filters、
+timeDimensions 和 order 的所有 Member，并执行 Cube 禁止维度策略；FastAPI 复用共享 HTTP
+Client，独立 Cube Query 使用有界并发。
 | Cube | 业务语义、查询编译、访问策略、缓存 | 对话状态 |
 | Database | 原始数据计算 | 暴露给 Agent |
 

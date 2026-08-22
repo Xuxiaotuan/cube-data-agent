@@ -34,6 +34,10 @@ class CubeClient:
         finally:
             self._token.reset(marker)
 
+    async def aclose(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+
     async def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         owns_client = self._http is None
         client = self._http or httpx.AsyncClient(timeout=self.settings.cube_timeout_seconds)

@@ -52,7 +52,13 @@ class CubeQueryValidator:
             raise QueryValidationError("MEASURE_LIMIT_EXCEEDED", "at most 5 measures are allowed")
         if len(query.dimensions) > 3:
             raise QueryValidationError("DIMENSION_LIMIT_EXCEEDED", "at most 3 dimensions are allowed")
-        members = query.measures + query.dimensions + [f.member for f in query.filters]
+        members = (
+            query.measures
+            + query.dimensions
+            + [f.member for f in query.filters]
+            + [item.dimension for item in query.time_dimensions]
+            + [member for member, _ in query.order]
+        )
         views = {member.split(".", 1)[0] for member in members if "." in member}
         if not views or not views.issubset(self.allowed_views):
             raise QueryValidationError("VIEW_NOT_ALLOWED", "query references a non-allowed view")
@@ -65,6 +71,8 @@ class CubeQueryValidator:
             catalog_member = self.catalog.member(view, member)
             if catalog_member and catalog_member.cardinality == "high":
                 raise QueryValidationError("HIGH_CARDINALITY_DIMENSION", f"dimension is too high-cardinality: {member}")
+            if self._is_forbidden_dimension(view, member):
+                raise QueryValidationError("FORBIDDEN_DIMENSION", f"forbidden dimension: {member}")
         for item in query.filters:
             if item.operator not in {"set", "notSet"} and not item.values:
                 raise QueryValidationError("FILTER_VALUES_REQUIRED", f"values required for {item.operator}")
@@ -77,6 +85,21 @@ class CubeQueryValidator:
                 raise QueryValidationError("INVALID_DATE_RANGE", "end date precedes start date")
             if (end - start).days > 731:
                 raise QueryValidationError("DATE_RANGE_EXCEEDED", "date range exceeds 2 years")
+
+    def _is_forbidden_dimension(self, view: str, member: str) -> bool:
+        metadata = self.catalog.view_meta.get(view, {})
+        context = metadata.get("meta", {}).get("ai_context", {})
+        if isinstance(context, str):
+            context = {}
+        forbidden = set(context.get("forbidden_dimensions", []))
+        policy = context.get("agent_policy", {})
+        forbidden.update(policy.get("forbidden_dimensions", []))
+        if member in forbidden:
+            return True
+        catalog_member = self.catalog.member(view, member)
+        member_context = (catalog_member.meta if catalog_member else {}).get("ai_context", {})
+        member_policy = member_context.get("agent_policy", {}) if isinstance(member_context, dict) else {}
+        return member_policy.get("selectable") is False
 
     def validate_and_dump(self, query: CubeQuery) -> dict:
         self.validate(query)

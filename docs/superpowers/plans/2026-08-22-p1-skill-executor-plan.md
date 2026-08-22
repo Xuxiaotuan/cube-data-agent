@@ -59,5 +59,5 @@
 ### Task 4: Commit and push the verified P1 increment
 
 - [x] Scan staged content for secrets.
-- [ ] Commit only P1 implementation, tests, plan, and docs.
-- [ ] Push `main`.
+- [x] Commit only P1 implementation, tests, plan, and docs.
+- [x] Push `main`.

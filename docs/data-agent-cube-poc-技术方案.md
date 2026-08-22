@@ -131,6 +131,14 @@ flowchart TB
 
 #### 示例 A：销售额单指标查询
 
+对外请求：`POST http://localhost:8000/threads/demo-sales/messages`
+
+```json
+{"question":"查询2026年7月销售额"}
+```
+
+内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill → resolve_members → compile_and_validate → CubeTools.execute_cube_query → sales_analytics → EvidencePack → compose_answer`
+
 用户：
 
 > 查询 2026 年 7 月销售额
@@ -155,6 +163,14 @@ DeepSeek 最终回答：2026 年 7 月销售额为 576,508.00 元，口径为净
 
 #### 示例 B：库存 Skill 路由
 
+对外请求：`POST http://localhost:8000/threads/demo-inventory/messages`
+
+```json
+{"question":"查询2026年7月可用库存"}
+```
+
+内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill(inventory_analytics) → resolve_members → compile_and_validate → CubeTools.execute_cube_query → inventory_analytics → EvidencePack → compose_answer`
+
 用户：
 
 > 查询 2026 年 7 月可用库存
@@ -176,6 +192,18 @@ inventory.stock_available = 53152
 ```
 
 #### 示例 C：多轮筛选替换
+
+两次请求使用同一个 `thread_id=demo-followup`：
+
+```text
+POST http://localhost:8000/threads/demo-followup/messages
+{"question":"查询2026年7月销售额"}
+
+POST http://localhost:8000/threads/demo-followup/messages
+{"question":"换成华东看看"}
+```
+
+第二轮内部路径：`classify_turn(replace_filter) → understand_question → apply_turn_operation → select_skill → resolve_members → compile_and_validate → CubeTools.execute_cube_query → sales_analytics → EvidencePack → compose_answer`
 
 第一轮：
 
@@ -201,6 +229,14 @@ sales.net_revenue = 146744.00
 ```
 
 #### 示例 D：根因问题与事实校验
+
+对外请求：`POST http://localhost:8000/threads/demo-root-cause/messages`
+
+```json
+{"question":"2026年7月销售额为什么比6月低？"}
+```
+
+内部路径：`classify_turn → understand_question → apply_turn_operation → select_skill(root_cause_analysis) → resolve_members → compile_and_validate → CubeTools.execute_cube_query × 6 → root_cause_analysis → EvidencePack → compose_answer`
 
 用户：
 

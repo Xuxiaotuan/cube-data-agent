@@ -50,6 +50,26 @@ The first runnable vertical slice is a sales query through Cube's REST API. The 
 
 ### 示例 1：查询销售额
 
+实际请求路径：
+
+```text
+POST http://localhost:8000/threads/demo-sales/messages
+```
+
+请求体：
+
+```json
+{"question":"查询2026年7月销售额"}
+```
+
+内部 LangGraph 路径：
+
+```text
+classify_turn → understand_question → apply_turn_operation
+→ select_skill → resolve_members → compile_and_validate
+→ CubeTools.execute_cube_query → sales_analytics → EvidencePack → compose_answer
+```
+
 用户：
 
 > 查询 2026 年 7 月销售额
@@ -72,6 +92,26 @@ Measure: sales.net_revenue
 
 ### 示例 2：查询库存
 
+实际请求路径：
+
+```text
+POST http://localhost:8000/threads/demo-inventory/messages
+```
+
+请求体：
+
+```json
+{"question":"查询2026年7月可用库存"}
+```
+
+内部 LangGraph 路径：
+
+```text
+classify_turn → understand_question → apply_turn_operation
+→ select_skill(inventory_analytics) → resolve_members → compile_and_validate
+→ CubeTools.execute_cube_query → inventory_analytics → EvidencePack → compose_answer
+```
+
 用户：
 
 > 查询 2026 年 7 月可用库存
@@ -92,6 +132,30 @@ Measure: inventory.stock_available
 ```
 
 ### 示例 3：多轮替换区域
+
+两轮请求使用同一个 `thread_id=demo-followup`，因此第二轮可以继承第一轮的时间和指标。
+
+第 1 次请求：
+
+```text
+POST http://localhost:8000/threads/demo-followup/messages
+{"question":"查询2026年7月销售额"}
+```
+
+第 2 次请求：
+
+```text
+POST http://localhost:8000/threads/demo-followup/messages
+{"question":"换成华东看看"}
+```
+
+第二轮内部 LangGraph 路径：
+
+```text
+classify_turn(replace_filter) → understand_question → apply_turn_operation
+→ select_skill → resolve_members → compile_and_validate
+→ CubeTools.execute_cube_query → sales_analytics → EvidencePack → compose_answer
+```
 
 第一轮：
 
@@ -115,6 +179,27 @@ Filter: sales.region = 华东
 ```
 
 ### 示例 4：根因分析与事实纠错
+
+实际请求路径：
+
+```text
+POST http://localhost:8000/threads/demo-root-cause/messages
+```
+
+请求体：
+
+```json
+{"question":"2026年7月销售额为什么比6月低？"}
+```
+
+内部 LangGraph 路径：
+
+```text
+classify_turn → understand_question → apply_turn_operation
+→ select_skill(root_cause_analysis) → resolve_members → compile_and_validate
+→ CubeTools.execute_cube_query × 6 → root_cause_analysis
+→ EvidencePack → compose_answer
+```
 
 用户：
 

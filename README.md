@@ -4,6 +4,8 @@ Python + LangGraph + DeepSeek Flash + Cube + PostgreSQL。
 
 这是一个“Cube 作为唯一数据入口”的 LangGraph Data Agent POC：LLM 负责理解问题和生成结构化计划，LangGraph 负责状态与流程，Cube 负责语义模型、查询校验和数据访问。
 
+Skill 由 `skills/catalog.yaml` 驱动。启动时会加载每个 Skill 的允许 View、支持的 Intent、默认指标/时间维度和分析模式；LangGraph 路由和计划校验都使用这份 Registry，而不是只依赖硬编码分支。
+
 ## Local setup
 
 ```bash

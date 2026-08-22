@@ -1,0 +1,27 @@
+from pathlib import Path
+
+import pytest
+
+from app.agent.skills import SkillRegistry
+from app.cube.contracts import AnalysisPlan
+
+
+def test_registry_loads_skill_metadata_and_patterns():
+    registry = SkillRegistry.from_directory(Path("skills"))
+    skill = registry.get("sales_analytics")
+    assert "sales" in skill.allowed_views
+    assert "metric_lookup" in skill.supported_intents
+    assert "metric_lookup" in skill.patterns
+
+
+def test_registry_selects_inventory_skill_from_plan():
+    registry = SkillRegistry.from_directory(Path("skills"))
+    plan = AnalysisPlan(subject="inventory", intent="metric_lookup", metric_concept="可用库存")
+    assert registry.select(plan).name == "inventory_analytics"
+
+
+def test_registry_rejects_intent_not_supported_by_skill():
+    registry = SkillRegistry.from_directory(Path("skills"))
+    plan = AnalysisPlan(subject="inventory", intent="root_cause", metric_concept="可用库存")
+    with pytest.raises(ValueError, match="does not support intent"):
+        registry.validate_plan("inventory_analytics", plan)

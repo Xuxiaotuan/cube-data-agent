@@ -15,6 +15,7 @@ class AgentState(TypedDict, total=False):
     turn_operation: TurnOperation
     analysis_plan: AnalysisPlan
     selected_skill: str
+    skill_definition: dict[str, Any]
     resolved_plan: ResolvedPlan
     cube_query: dict[str, Any]
     cube_queries: list[dict[str, Any]]

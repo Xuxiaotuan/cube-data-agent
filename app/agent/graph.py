@@ -15,6 +15,7 @@ from app.analysis.calculations import contribution, decimal, percent_change
 from app.analysis.root_cause import build_root_cause_queries
 from app.state import AgentState
 from app.agent.turn_operations import classify_turn_operation
+from app.agent.skills import SkillRegistry
 from app.agent.subgraphs.inventory import build_inventory_subgraph
 from app.agent.subgraphs.root_cause import build_root_cause_subgraph
 from app.agent.subgraphs.sales import build_sales_subgraph
@@ -60,8 +61,10 @@ def build_sales_graph(
     planner: Callable[[str, dict[str, Any]], AnalysisPlan] | None = None,
     checkpointer: Any | None = None,
     answerer: BaseChatModel | None = None,
+    skill_registry: SkillRegistry | None = None,
 ):
     allowed_views = allowed_views or {"sales", "inventory"}
+    skill_registry = skill_registry or SkillRegistry.from_directory()
     # DeepSeek's current API supports tool/function calling for structured output;
     # its OpenAI JSON-schema response_format is not enabled for this model.
     structured_llm = None if planner else llm.with_structured_output(AnalysisPlan, method="function_calling")
@@ -118,13 +121,11 @@ def build_sales_graph(
         return {"analysis_plan": plan}
 
     def select_skill(state: AgentState) -> AgentState:
-        intent = state["analysis_plan"].intent
-        subject = state["analysis_plan"].subject
-        if intent == "root_cause":
-            skill = "root_cause_analysis"
-        else:
-            skill = "inventory_analytics" if subject == "inventory" else "sales_analytics"
-        return {"selected_skill": skill}
+        definition = skill_registry.select(state["analysis_plan"])
+        return {
+            "selected_skill": definition.name,
+            "skill_definition": definition.model_dump(),
+        }
 
     def clarify(state: AgentState) -> AgentState:
         return {
@@ -137,6 +138,7 @@ def build_sales_graph(
         return "clarify" if state["analysis_plan"].date_range is None else "select_skill"
 
     def resolve_members(state: AgentState) -> AgentState:
+        skill_registry.validate_plan(state["selected_skill"], state["analysis_plan"])
         return {"resolved_plan": _default_resolve(state["analysis_plan"], catalog)}
 
     def compile_and_validate(state: AgentState) -> AgentState:

@@ -823,6 +823,10 @@ Database：原始数据存储和计算
 - SSE 增加 `run_id`、节点名和 `answering` 事件；新增 LangGraph 路由评测样例。
 - 本轮不修改 Cube 模型、PostgreSQL、Docker、JWT 和 `.env`。
 
+### Skill Registry
+
+Skill 元数据由 `skills/catalog.yaml` 统一声明，启动时由 `app/agent/skills.py` 加载，并与每个 Skill 的 `analysis_patterns.yaml` / `decomposition_rules.yaml` 合并为 `SkillDefinition`。LangGraph 使用 Registry 进行 Skill 选择和计划校验：不允许的 View 或 Intent 会在进入 Cube 查询前被拦截。
+
 当前 POC 已在 `conda activate xxt` 环境中实现首个可运行闭环：
 
 ```text

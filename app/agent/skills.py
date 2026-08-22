@@ -17,6 +17,7 @@ class SkillDefinition(BaseModel):
     supported_intents: list[str] = Field(default_factory=list)
     default_time_dimension: str | None = None
     default_measure: str | None = None
+    max_dimensions: int = 3
     patterns: dict[str, Any] = Field(default_factory=dict)
     rules: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -68,4 +69,8 @@ class SkillRegistry:
             raise ValueError(f"skill {skill_name} does not allow view: {plan.subject}")
         if plan.intent not in skill.supported_intents:
             raise ValueError(f"skill {skill_name} does not support intent: {plan.intent}")
+        if len(plan.dimension_concepts) > skill.max_dimensions:
+            raise ValueError(
+                f"skill {skill_name} maximum dimensions is {skill.max_dimensions}"
+            )
         return skill

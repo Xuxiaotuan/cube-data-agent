@@ -25,3 +25,15 @@ def test_registry_rejects_intent_not_supported_by_skill():
     plan = AnalysisPlan(subject="inventory", intent="root_cause", metric_concept="可用库存")
     with pytest.raises(ValueError, match="does not support intent"):
         registry.validate_plan("inventory_analytics", plan)
+
+
+def test_registry_rejects_too_many_dimensions_for_skill():
+    registry = SkillRegistry.from_directory(Path("skills"))
+    plan = AnalysisPlan(
+        subject="sales",
+        intent="breakdown",
+        metric_concept="销售额",
+        dimension_concepts=["区域", "渠道", "类目"],
+    )
+    with pytest.raises(ValueError, match="maximum dimensions"):
+        registry.validate_plan("sales_analytics", plan)

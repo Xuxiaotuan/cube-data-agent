@@ -2,7 +2,7 @@ from datetime import date
 
 from app.agent.turn_operations import classify_turn_operation
 from app.cube.contracts import AnalysisPlan
-from app.cube.contracts import EvidencePack
+from app.cube.contracts import EvidencePack, ResultEvidence
 from app.agent.subgraphs.inventory import build_inventory_subgraph
 from app.agent.subgraphs.root_cause import build_root_cause_subgraph
 from app.agent.subgraphs.sales import build_sales_subgraph
@@ -52,3 +52,22 @@ def test_evidence_pack_has_replayable_query_summary():
         time_range=["2026-07-01", "2026-07-31"],
     )
     assert pack.model_dump()["row_count"] == 1
+
+
+def test_evidence_pack_preserves_all_breakdown_rows():
+    pack = EvidencePack(
+        intent="breakdown",
+        result_sets=[ResultEvidence(
+            query_id="main",
+            purpose="breakdown",
+            columns=["sales.region", "sales.net_revenue"],
+            rows=[
+                {"sales.region": "华东", "sales.net_revenue": "100"},
+                {"sales.region": "华南", "sales.net_revenue": "80"},
+                {"sales.region": "华北", "sales.net_revenue": "60"},
+                {"sales.region": "西部", "sales.net_revenue": "40"},
+            ],
+            row_count=4,
+        )],
+    )
+    assert len(pack.result_sets[0].rows) == 4

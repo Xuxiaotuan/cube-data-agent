@@ -43,6 +43,10 @@ SSE 使用 LangGraph 原生 `graph.astream_events(..., version="v2")`：服务�
 `on_chat_model_*` 等事件。每条 `langgraph` SSE 的 `data` 保留原生事件名、节点名、
 `run_id`、`parent_ids`、metadata 和 data；流末尾追加 `completed`（或 `clarification`）
 作为前端消费结果的稳定终止事件。
+
+当前 P0 结果链路也已配置驱动：`EvidencePack.result_sets` 保留完整聚合结果集；根因分析
+从 Skill recipe 读取 breakdown，并对当前期与上期成员取并集后计算贡献度，执行
+`top_k`、`min_abs_contribution` 和 `cumulative_coverage`。
        → 多轮操作与问题理解 → Skill 路由
        → CubeTools → Cube API → PostgreSQL
        → Skill 子图 → EvidencePack → 中文回答

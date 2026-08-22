@@ -8,11 +8,11 @@ from langgraph.graph import END, START, StateGraph
 
 from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClient
-from app.cube.contracts import AnalysisPlan, BusinessFilter, CubeFilter, CubeQuery, EvidencePack, ResolvedPlan
+from app.cube.contracts import AnalysisPlan, AnalysisQuerySpec, BusinessFilter, CubeFilter, CubeQuery, EvidencePack, ResolvedPlan, ResultEvidence
 from app.cube.query import CubeQueryCompiler, CubeQueryValidator
 from app.cube.tools import CubeTools
-from app.analysis.calculations import contribution, decimal, percent_change
-from app.analysis.root_cause import build_root_cause_queries
+from app.analysis.calculations import decimal, percent_change
+from app.analysis.root_cause import build_root_cause_query_specs, calculate_driver_contributions
 from app.state import AgentState
 from app.agent.turn_operations import classify_turn_operation
 from app.agent.skills import SkillRegistry
@@ -146,14 +146,26 @@ def build_sales_graph(
         plan = state["resolved_plan"]
         if state["analysis_plan"].intent == "root_cause":
             rules = state.get("skill_definition", {}).get("rules", [])
-            named_queries = build_root_cause_queries(plan, rules[0] if rules else None)
+            specs = build_root_cause_query_specs(plan, rules[0] if rules else None)
         else:
-            named_queries = [("main", compiler.compile(plan))]
+            specs = [AnalysisQuerySpec(
+                query_id="main",
+                role="breakdown" if plan.dimensions else "baseline",
+                period="current",
+                measure=plan.measures[0],
+                breakdown_id=plan.dimensions[0].rsplit(".", 1)[-1] if plan.dimensions else None,
+                breakdown_member=plan.dimensions[0] if plan.dimensions else None,
+                query=compiler.compile(plan),
+            )]
         compiled = [
-            {"name": name, "query": validator.validate_and_dump(query)}
-            for name, query in named_queries
+            {
+                **spec.model_dump(exclude={"query"}),
+                "name": spec.query_id,
+                "query": validator.validate_and_dump(spec.query),
+            }
+            for spec in specs
         ]
-        return {"cube_query": compiled[0]["query"], "cube_queries": compiled}
+        return {"cube_query": compiled[0]["query"], "cube_queries": compiled, "query_specs": compiled}
 
     async def execute_cube_query(state: AgentState) -> AgentState:
         results = {}
@@ -166,6 +178,13 @@ def build_sales_graph(
         if state["analysis_plan"].intent != "root_cause":
             rows = state["cube_result"].get("data", [])
             evidence = {"query": state["cube_query"], "row_count": len(rows), "data": rows}
+            result_sets = [ResultEvidence(
+                query_id="main",
+                purpose=state["analysis_plan"].intent,
+                columns=list(rows[0].keys()) if rows else [],
+                rows=rows,
+                row_count=len(rows),
+            )]
         else:
             results = state["cube_results"]
             current = (results.get("current", {}).get("data") or [{}])[0]
@@ -173,22 +192,35 @@ def build_sales_graph(
             current_revenue = current.get("sales.net_revenue", "0")
             previous_revenue = previous.get("sales.net_revenue", "0")
             total_delta = decimal(current_revenue) - decimal(previous_revenue)
+            rules = state.get("skill_definition", {}).get("rules", [])
+            selection = rules[0].get("driver_selection", {}) if rules else {}
             drivers = []
-            for dimension in ("category", "channel"):
-                current_rows = results.get(f"{dimension}_current", {}).get("data", [])
-                previous_rows = results.get(f"{dimension}_previous", {}).get("data", [])
-                member_key = "sales.product_category" if dimension == "category" else "sales.channel"
-                measure_key = "sales.net_revenue"
-                previous_by_member = {row.get(member_key): row.get(measure_key, "0") for row in previous_rows}
-                for row in current_rows:
-                    member = row.get(member_key)
-                    delta = decimal(row.get(measure_key, "0")) - decimal(previous_by_member.get(member, "0"))
-                    drivers.append({
-                        "dimension": dimension,
-                        "member": member,
-                        "delta": delta,
-                        "contribution": contribution(delta, total_delta),
-                    })
+            result_sets = []
+            for spec in state.get("query_specs", state["cube_queries"]):
+                rows = results.get(spec["name"], {}).get("data", [])
+                result_sets.append(ResultEvidence(
+                    query_id=spec["name"],
+                    purpose=spec.get("role", "breakdown"),
+                    columns=list(rows[0].keys()) if rows else [],
+                    rows=rows,
+                    row_count=len(rows),
+                ))
+            breakdown_specs = [spec for spec in state["query_specs"] if spec.get("role") == "breakdown"]
+            for breakdown_id in sorted({spec.get("breakdown_id") for spec in breakdown_specs}):
+                current_spec = next(spec for spec in breakdown_specs if spec.get("breakdown_id") == breakdown_id and spec["period"] == "current")
+                previous_spec = next(spec for spec in breakdown_specs if spec.get("breakdown_id") == breakdown_id and spec["period"] == "previous")
+                member_key = current_spec["breakdown_member"]
+                drivers.extend({
+                    "dimension": breakdown_id,
+                    **driver,
+                } for driver in calculate_driver_contributions(
+                    current_rows=results.get(current_spec["name"], {}).get("data", []),
+                    previous_rows=results.get(previous_spec["name"], {}).get("data", []),
+                    member_key=member_key,
+                    measure_key=current_spec["measure"],
+                    total_delta=total_delta,
+                    driver_selection=selection,
+                ))
             evidence = {
                 "type": "root_cause",
                 "query": state["cube_queries"],
@@ -216,6 +248,7 @@ def build_sales_graph(
             intent=plan.intent,
             query_summary={"query": evidence.get("query")},
             row_count=evidence.get("row_count", 0),
+            result_sets=result_sets,
             key_values=key_values,
             calculations=calculations,
             time_range=time_range,

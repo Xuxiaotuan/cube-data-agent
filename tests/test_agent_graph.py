@@ -2,10 +2,12 @@ from datetime import date
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeChatModel
+from langchain_core.messages import AIMessage
 from app.agent.graph import build_sales_graph
 from app.cube.catalog import SemanticCatalog
 from app.cube.contracts import AnalysisPlan
 from app.state import async_sqlite_checkpointer
+from app.agent.skills import SkillRegistry
 
 
 class FakePlannerModel(FakeChatModel):
@@ -16,6 +18,40 @@ class FakePlannerModel(FakeChatModel):
 class FakeCubeClient:
     async def load(self, query):
         return {"data": [{"sales.net_revenue": "434548.00"}]}
+
+
+class BreakdownCubeClient:
+    async def load(self, query):
+        return {"data": [
+            {"sales.region": "华东", "sales.net_revenue": "100"},
+            {"sales.region": "华南", "sales.net_revenue": "80"},
+            {"sales.region": "华北", "sales.net_revenue": "60"},
+            {"sales.region": "西部", "sales.net_revenue": "40"},
+        ]}
+
+
+class RootCauseCubeClient:
+    async def load(self, query):
+        dimensions = query.get("dimensions", [])
+        if not dimensions:
+            start = query["timeDimensions"][0]["dateRange"][0]
+            return {"data": [{"sales.net_revenue": "100" if start.startswith("2026-07") else "140"}]}
+        start = query["timeDimensions"][0]["dateRange"][0]
+        if start.startswith("2026-07"):
+            return {"data": [{"sales.region": "华东", "sales.net_revenue": "110"}]}
+        return {"data": [
+            {"sales.region": "华东", "sales.net_revenue": "100"},
+            {"sales.region": "华南", "sales.net_revenue": "50"},
+        ]}
+
+
+class CapturingAnswerer:
+    def __init__(self):
+        self.messages = []
+
+    def invoke(self, messages):
+        self.messages = messages
+        return AIMessage(content="captured")
 
 
 def sales_catalog():
@@ -95,3 +131,49 @@ async def test_graph_applies_region_replacement_to_follow_up():
     assert len(result["cube_query"]["filters"]) == 1
     assert result["cube_query"]["filters"][0]["values"] == ["华东"]
     assert result["evidence_pack"].row_count == 1
+
+
+@pytest.mark.asyncio
+async def test_breakdown_answer_evidence_keeps_all_rows():
+    plan = AnalysisPlan(
+        intent="breakdown",
+        metric_concept="销售额",
+        dimension_concepts=["区域"],
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    answerer = CapturingAnswerer()
+    graph = build_sales_graph(
+        llm=FakeChatModel(),
+        cube_client=BreakdownCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+        answerer=answerer,
+    )
+    result = await graph.ainvoke({"question": "按区域拆分7月销售额"})
+    assert len(result["evidence_pack"].result_sets) == 1
+    assert len(result["evidence_pack"].result_sets[0].rows) == 4
+    assert "华南" in str(answerer.messages)
+
+
+@pytest.mark.asyncio
+async def test_root_cause_uses_configured_breakdown_and_previous_only_member():
+    plan = AnalysisPlan(
+        intent="root_cause",
+        metric_concept="销售额",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    registry = SkillRegistry.from_directory()
+    registry.skills["root_cause_analysis"] = registry.skills["root_cause_analysis"].model_copy(update={
+        "rules": [{"measures": ["sales.net_revenue"], "breakdowns": ["sales.region"]}],
+    })
+    graph = build_sales_graph(
+        llm=FakeChatModel(),
+        cube_client=RootCauseCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+        skill_registry=registry,
+    )
+    result = await graph.ainvoke({"question": "为什么下降"})
+    assert any(item["name"] == "region_current" for item in result["cube_queries"])
+    drivers = result["evidence"]["data"]["drivers"]
+    assert any(driver["member"] == "华南" and driver["delta"] == -50 for driver in drivers)

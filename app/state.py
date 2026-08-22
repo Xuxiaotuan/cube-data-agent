@@ -19,6 +19,7 @@ class AgentState(TypedDict, total=False):
     resolved_plan: ResolvedPlan
     cube_query: dict[str, Any]
     cube_queries: list[dict[str, Any]]
+    query_specs: list[dict[str, Any]]
     cube_result: dict[str, Any]
     cube_results: dict[str, dict[str, Any]]
     analysis_result: AnalysisResult

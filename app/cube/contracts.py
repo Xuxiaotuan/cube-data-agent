@@ -53,12 +53,23 @@ class AnalysisResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class ResultEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query_id: str
+    purpose: str
+    columns: list[str] = Field(default_factory=list)
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+    row_count: int = 0
+
+
 class EvidencePack(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     intent: str
     query_summary: dict[str, Any] = Field(default_factory=dict)
     row_count: int = 0
+    result_sets: list[ResultEvidence] = Field(default_factory=list)
     key_values: dict[str, Any] = Field(default_factory=dict)
     calculations: dict[str, Any] = Field(default_factory=dict)
     time_range: list[str] = Field(default_factory=list)
@@ -98,6 +109,18 @@ class CubeQuery(BaseModel):
     order: list[tuple[str, Literal["asc", "desc"]]] = Field(default_factory=list)
     limit: int = 100
     timezone: str = "Asia/Shanghai"
+
+
+class AnalysisQuerySpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query_id: str
+    role: Literal["baseline", "breakdown"]
+    period: Literal["current", "previous"]
+    measure: str
+    breakdown_id: str | None = None
+    breakdown_member: str | None = None
+    query: CubeQuery
 
 
 class ResolvedPlan(BaseModel):

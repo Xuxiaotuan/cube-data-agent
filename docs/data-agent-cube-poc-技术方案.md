@@ -277,6 +277,10 @@ version="v2")`。服务端将每个原生 LangGraph 事件以 `event: langgraph`
 `event`、`name`、`run_id`、`parent_ids`、`tags`、`metadata` 和 `data`，不再维护一套
 手工的 planning/querying/analyzing/answering 节点事件映射。图流结束后发送一个稳定的
 `completed` 或 `clarification` 事件，分别承载最终状态或澄清问题；异常仍发送 `failed`。
+
+P0 结果正确性约束：`EvidencePack.result_sets` 保存每个查询的完整聚合行；根因分析不依赖
+固定的 category/channel 分支，而是读取 Skill recipe 的 breakdown 元数据，使用当前期与
+上期成员并集，并按 `top_k`、`min_abs_contribution`、`cumulative_coverage` 筛选驱动因素。
 | Cube | 业务语义、查询编译、访问策略、缓存 | 对话状态 |
 | Database | 原始数据计算 | 暴露给 Agent |
 

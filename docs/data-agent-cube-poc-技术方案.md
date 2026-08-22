@@ -265,7 +265,7 @@ Cube query count = 6
 | 组件 | 责任 | 不承担的责任 |
 |---|---|---|
 | Chat UI | 输入、SSE 展示、表格和图表渲染 | 业务权限、查询拼装 |
-| FastAPI | 用户认证、短时 Cube Token 签发、SSE、请求编排 | 指标计算公式 |
+| FastAPI | 开发/演示角色护栏、SSE、请求编排 | 正式身份认证、指标计算公式 |
 | LangGraph | 多轮状态、澄清、Skill 路由、查询流程和恢复 | 数据库访问 |
 | LLM | 意图理解、分析计划、结果表达 | SQL、贡献度心算、权限判断 |
 | Skill | 分析模式、默认偏好、分解顺序 | 指标 SQL、表结构、Join |
@@ -273,10 +273,11 @@ Cube query count = 6
 ### SSE（新版本）
 
 `POST /threads/{thread_id}/messages` 直接消费 `graph.astream_events(input, config,
-version="v2")`。服务端将每个原生 LangGraph 事件以 `event: langgraph` 转发，保留
+version="v2")`。服务端将原生 LangGraph 事件以 `event: langgraph` 转发，保留
 `event`、`name`、`run_id`、`parent_ids`、`tags`、`metadata` 和 `data`，不再维护一套
-手工的 planning/querying/analyzing/answering 节点事件映射。图流结束后发送一个稳定的
-`completed` 或 `clarification` 事件，分别承载最终状态或澄清问题；异常仍发送 `failed`。
+手工的 planning/querying/analyzing/answering 节点事件映射。该协议当前定位为 POC 阶段的
+实验性对外协议，前端不应将完整 `metadata` / `data` 视为长期稳定契约。图流结束后发送
+稳定的 `completed` 或 `clarification` 事件；异常仍发送 `failed`。
 
 P0 结果正确性约束：`EvidencePack.result_sets` 保存每个查询的完整聚合行；根因分析不依赖
 固定的 category/channel 分支，而是读取 Skill recipe 的 breakdown 元数据，使用当前期与
@@ -292,7 +293,8 @@ ID 和 `ai_context` 别名；checkpoint 保存 canonical `SemanticFrame`，并�
 Planner/Answerer 上下文；`analysis_patterns.yaml` 参与默认 measures、dimensions 和
 granularity 的确定性编译。
 
-P3 生产治理：生产环境必须提供显式角色身份；AuditStore 保存 Query/Result Hash、查询数量、
+P3 治理基线：生产环境必须提供显式角色护栏；当前 `x-role` / `x-region` 仍是开发和演示用请求头，
+不是 OIDC/JWT 等正式身份认证。AuditStore 保存 Query/Result Hash、查询数量、
 证据引用和追加式 Run Event；Query Validator 覆盖 measures、dimensions、filters、
 timeDimensions 和 order 的所有 Member，并执行 Cube 禁止维度策略；FastAPI 复用共享 HTTP
 Client，独立 Cube Query 使用有界并发。
@@ -304,6 +306,8 @@ Client，独立 Cube Query 使用有界并发。
 ## 4. 端到端数据流
 
 ### 4.1 正常路径
+
+以下描述的是目标生产化链路；当前 POC 在调用 Cube 时使用本地角色护栏，不包含正式登录态验证和 Cube JWT 签发。
 
 ```text
 1. 用户发送问题和 thread_id。
@@ -592,7 +596,7 @@ View 是否存在且属于当前 Skill
 
 这里的产品白名单不能替代行级权限；它只能限制 Agent 能规划什么，不能决定用户最终能看到什么。
 
-### 9.3 权限链路
+### 9.3 权限链路（目标生产化范围）
 
 ```text
 用户身份
@@ -776,7 +780,7 @@ SQLite Checkpoint
 3. **单轮分析：** 支持指标查询、趋势和维度拆分。
 4. **多轮状态：** 实现 `replace`、`extend`、`drilldown`、`reset`。
 5. **归因 Skill：** 实现订单量/客单价和类目/渠道贡献度分解。
-6. **权限与审计：** 接入短时 Cube JWT、访问策略、证据与审计。
+6. **后续生产化：** 接入正式身份认证、短时 Cube JWT、访问策略、证据与审计增强。
 7. **库存 View：** 验证架构复用能力。
 
 ---
@@ -846,9 +850,9 @@ Database：原始数据存储和计算
 - State Contract 集中定义在 `app/state.py`，包含计划、解析结果、Cube 查询、证据和回答等阶段字段。
 - 销售、库存、根因分析统一通过 Executor Registry 执行，Cube 继续作为稳定的数据执行工具。
 - Cube Tool 增加带 `tool_call_id` 与查询摘要的受治理执行入口。
-- 分析阶段增加 `EvidencePack`，回答可以回放到查询、时间范围和关键数值。
+- 分析阶段增加 `EvidencePack`，支持回放到 Query、Result、时间范围和确定性计算结果；当前不提供逐句 Claim/Decision Provenance。
 - SSE 已改为原生 `astream_events(version="v2")` 事件转发，保留 `run_id`、节点名、父子运行关系和 metadata；新增 LangGraph 路由评测样例。
-- P3 已补齐生产身份边界、Query/Result 审计、Run Event、完整 Member 校验、共享 HTTP Client 和有界并发。
+- P3 已补齐面向生产的治理基线：角色护栏、Query/Result 审计、Run Event、完整 Member 校验、共享 HTTP Client 和有界并发；正式身份认证仍属于后续范围。
 
 ### Skill Registry
 
@@ -874,7 +878,7 @@ cubejs/cube:latest
 cubejs/cubestore:arm64v8
 ```
 
-生产模式下 Cube 使用独立 Cube Store；POC 暂时使用内存查询缓存，避免在没有预聚合的本地数据集上引入持久化缓存陈旧问题。JWT 由 FastAPI 本地角色适配器签发，区域经理通过 Cube `queryRewrite` 执行行级过滤。
+生产模式下 Cube 使用独立 Cube Store；POC 暂时使用内存查询缓存，避免在没有预聚合的本地数据集上引入持久化缓存陈旧问题。当前通过 FastAPI 的本地角色护栏传递 `x-role` / `x-region`，区域经理通过 Cube `queryRewrite` 执行行级过滤；OIDC/JWT 等正式身份认证不属于本 POC 范围。
 
 已完成并验证：
 
@@ -895,3 +899,16 @@ ruff check app tests
 python -m app.cli smoke
 uvicorn app.api:app --reload
 ```
+
+### POC 范围冻结
+
+当前项目正式定位为 **Cube-first Governed Semantic Data Agent POC**。宏观链路保持稳定：
+
+```text
+LangGraph → Skill → Cube Semantic Model → Query Bundle
+→ Python Executor → EvidencePack → LLM Answer
+```
+
+后续不在本 POC 中新增 Agent 层、Claim/Decision Trace、Public Event Adapter、OIDC/JWT
+认证或通用 Skill 插件协议。当前 Skill Runtime 支持已有业务域和已有 Executor 的配置扩展；
+EvidencePack 提供 Query、Result 和确定性计算结果的基础回放，不等同于逐句结论级 Provenance。

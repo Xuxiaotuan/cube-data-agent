@@ -50,6 +50,8 @@ The first runnable vertical slice is a sales query through Cube's REST API. The 
 - Skill 通过 `executor_type` 选择 `generic_query` 或 `driver_decomposition`，新增同类 Skill 不改主图。
 - 任何计划都必须经过 Skill 约束、SemanticIndex 和 Validator，才能由 CubeTools 触达 Cube。
 
+当前边界：EvidencePack 支持 Query、Result 和确定性计算结果的基础回放，不等同于逐句 Claim/Decision Provenance；原生 LangGraph SSE 是 POC 阶段的实验性对外协议；`x-role` / `x-region` 仅用于开发和演示护栏，不是正式身份认证；Skill Runtime 当前支持已有业务域和已有 Executor 的配置扩展，不定位为通用插件平台。
+
 ## LangGraph 流程图
 
 ![LangGraph Data Agent 流程图](docs/assets/cube-data-agent-langgraph-流程图.png)
@@ -247,7 +249,7 @@ Cube Query: 6 条
 
 ## Role-based smoke test
 
-In development, the API defaults to an admin principal. Production requires an explicit `x-role`.
+In development, the API defaults to an admin principal. Outside development, an explicit `x-role` is required as a misuse guard; it is not a substitute for OIDC/JWT authentication.
 To test the regional row filter, use ASCII region aliases:
 
 ```bash

@@ -5,14 +5,16 @@ from typing import Any, Iterator, TypedDict
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from app.cube.contracts import AnalysisPlan, AnalysisResult, EvidencePack, ResolvedPlan, TurnOperation
+from app.cube.contracts import AnalysisPlan, AnalysisResult, EvidencePack, ResolvedPlan, SemanticFrame, TurnOperation, TurnPatch
 
 
 class AgentState(TypedDict, total=False):
     question: str
     conversation_context: dict[str, Any]
     semantic_context: dict[str, Any]
+    semantic_frame: SemanticFrame | None
     turn_operation: TurnOperation
+    turn_patch: TurnPatch
     analysis_plan: AnalysisPlan
     selected_skill: str
     skill_definition: dict[str, Any]

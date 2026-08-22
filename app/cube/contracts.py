@@ -123,6 +123,38 @@ class AnalysisQuerySpec(BaseModel):
     query: CubeQuery
 
 
+class ResolvedFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    member: str
+    operator: CubeOperator
+    values: list[str] = Field(default_factory=list)
+
+
+class SemanticFrame(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    domain: str
+    intent: str
+    measure: str | None = None
+    dimensions: list[str] = Field(default_factory=list)
+    time_dimension: str | None = None
+    date_range: tuple[date, date] | None = None
+    granularity: str | None = None
+    filters: list[ResolvedFilter] = Field(default_factory=list)
+    selected_skill: str | None = None
+    skill_version: str | None = None
+    cube_model_digest: str | None = None
+
+
+class TurnPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["new_query", "replace_filter", "extend_filter", "drilldown", "reset", "clarify"]
+    member: str | None = None
+    values: list[str] = Field(default_factory=list)
+
+
 class ResolvedPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

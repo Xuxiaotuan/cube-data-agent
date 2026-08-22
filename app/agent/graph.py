@@ -8,7 +8,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClient
-from app.cube.contracts import AnalysisPlan, AnalysisQuerySpec, BusinessFilter, CubeFilter, CubeQuery, EvidencePack, ResolvedPlan
+from app.cube.contracts import AnalysisPlan, AnalysisQuerySpec, BusinessFilter, CubeFilter, CubeQuery, EvidencePack, ResolvedPlan, ResolvedFilter, SemanticFrame, TurnPatch
 from app.cube.query import CubeQueryCompiler, CubeQueryValidator
 from app.cube.tools import CubeTools
 from app.analysis.root_cause import build_root_cause_query_specs
@@ -73,16 +73,28 @@ def build_sales_graph(
     cube_tools = CubeTools(cube_client, catalog, allowed_views)
 
     def classify_turn(state: AgentState) -> AgentState:
-        context = state.get("semantic_context", {})
-        return {"turn_operation": classify_turn_operation(state["question"], context)}
+        frame = state.get("semantic_frame")
+        context = frame.model_dump(mode="json") if frame else state.get("semantic_context", {})
+        operation = classify_turn_operation(state["question"], context)
+        return {
+            "turn_operation": operation,
+            "turn_patch": TurnPatch(kind=operation.kind, member=operation.field, values=operation.values),
+        }
 
     def understand_question(state: AgentState) -> AgentState:
         if planner:
             plan = planner(state["question"], state.get("semantic_context", {}))
         else:
             messages = [
-                ("system", PLANNER_SYSTEM + "\n当前 Cube Semantic Context：\n" + catalog.build_prompt_context(allowed_views)),
-                ("human", f"当前问题：{state['question']}\n已确认上下文：{state.get('semantic_context', {})}"),
+                (
+                    "system",
+                    PLANNER_SYSTEM
+                    + "\n当前 Cube Semantic Context：\n"
+                    + catalog.build_prompt_context(allowed_views)
+                    + "\n当前 Skill Instructions：\n"
+                    + skill_registry.instructions_for_views(allowed_views),
+                ),
+                ("human", f"当前问题：{state['question']}\n已确认上下文：{state.get('semantic_frame') or state.get('semantic_context', {})}"),
             ]
             plan = structured_llm.invoke(messages)
         return {"analysis_plan": plan}
@@ -93,7 +105,7 @@ def build_sales_graph(
         if operation is None or operation.kind in {"new_query", "clarify"}:
             return {}
         if operation.kind == "reset":
-            return {"semantic_context": {}}
+            return {"semantic_context": {}, "semantic_frame": None}
         if operation.intent == "root_cause":
             plan = plan.model_copy(update={"intent": "root_cause"})
         if operation.kind == "replace_filter" and operation.field:
@@ -119,9 +131,17 @@ def build_sales_graph(
 
     def select_skill(state: AgentState) -> AgentState:
         definition = skill_registry.select(state["analysis_plan"])
+        plan = state["analysis_plan"]
+        pattern = definition.patterns.get(plan.intent, {})
+        updates: dict[str, Any] = {}
+        if pattern.get("dimensions") and not plan.dimension_concepts:
+            updates["dimension_concepts"] = pattern["dimensions"]
+        if pattern.get("default_granularity") and not plan.granularity:
+            updates["granularity"] = pattern["default_granularity"]
         return {
             "selected_skill": definition.name,
             "skill_definition": definition.model_dump(),
+            "analysis_plan": plan.model_copy(update=updates) if updates else plan,
         }
 
     def clarify(state: AgentState) -> AgentState:
@@ -136,10 +156,39 @@ def build_sales_graph(
 
     def resolve_members(state: AgentState) -> AgentState:
         skill_registry.validate_plan(state["selected_skill"], state["analysis_plan"])
-        return {"resolved_plan": _default_resolve(state["analysis_plan"], catalog)}
+        resolved = _default_resolve(state["analysis_plan"], catalog)
+        skill = state["skill_definition"]
+        frame = SemanticFrame(
+            domain=resolved.view,
+            intent=state["analysis_plan"].intent,
+            measure=resolved.measures[0] if resolved.measures else None,
+            dimensions=resolved.dimensions,
+            time_dimension=resolved.time_dimension,
+            date_range=resolved.date_range,
+            granularity=resolved.granularity,
+            filters=[ResolvedFilter(
+                member=item.member,
+                operator=item.operator,
+                values=item.values,
+            ) for item in resolved.filters],
+            selected_skill=state["selected_skill"],
+            skill_version=skill.get("version"),
+            cube_model_digest=catalog.model_version,
+        )
+        return {"resolved_plan": resolved, "semantic_frame": frame}
 
     def compile_and_validate(state: AgentState) -> AgentState:
         plan = state["resolved_plan"]
+        pattern = state.get("skill_definition", {}).get("patterns", {}).get(
+            state["analysis_plan"].intent, {}
+        )
+        if pattern.get("measures"):
+            measures = [catalog.resolve_concept(
+                plan.view,
+                member,
+                "measure",
+            ) for member in pattern["measures"]]
+            plan = plan.model_copy(update={"measures": measures})
         if state["analysis_plan"].intent == "root_cause":
             rules = state.get("skill_definition", {}).get("rules", [])
             specs = build_root_cause_query_specs(plan, rules[0] if rules else None)
@@ -203,7 +252,7 @@ def build_sales_graph(
         if answerer:
             evidence_pack = state["evidence_pack"].model_dump()
             response = answerer.invoke([
-                ("system", "你是业务数据分析助手。只能依据给定 evidence 回答，不得编造数据。用中文简洁说明结果、口径和时间范围。"),
+                ("system", "你是业务数据分析助手。只能依据给定 evidence 回答，不得编造数据。用中文简洁说明结果、口径和时间范围。\nSkill Instructions：" + state.get("skill_definition", {}).get("instructions", "")),
                 ("human", f"问题：{state['question']}\nEvidencePack：{evidence_pack}"),
             ])
             answer = response.content if isinstance(response.content, str) else str(response.content)

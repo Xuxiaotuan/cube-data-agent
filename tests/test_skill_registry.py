@@ -15,6 +15,7 @@ def test_registry_loads_skill_metadata_and_patterns():
     assert "metric_lookup" in skill.patterns
     assert skill.version == "0.2.0"
     assert skill.executor_type == "generic_query"
+    assert "不直接查询" in skill.instructions
 
 
 def test_registry_selects_inventory_skill_from_plan():

@@ -55,6 +55,32 @@ def test_catalog_resolves_order_date_synonym():
     assert catalog().resolve_concept("sales", "订单日期", "dimension") == "sales.order_date"
 
 
+def test_catalog_resolves_member_alias_from_cube_ai_context():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "sales", "type": "view",
+            "measures": [{
+                "name": "sales.net_revenue",
+                "meta": {"ai_context": {"use_when": ["毛利额", "经营收入"]}},
+            }],
+            "dimensions": [],
+        }],
+    })
+    assert semantic.resolve_concept("sales", "毛利额", "measure") == "sales.net_revenue"
+
+
+def test_catalog_resolves_view_alias_from_cube_ai_context():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "sales", "type": "view",
+            "meta": {"ai_context": {"aliases": ["经营销售"]}},
+            "measures": [],
+            "dimensions": [],
+        }],
+    })
+    assert semantic.resolve_view("经营销售") == "sales"
+
+
 def test_validator_rejects_unknown_member():
     validator = CubeQueryValidator(catalog(), {"sales"})
     query = CubeQuery(measures=["sales.unknown"])

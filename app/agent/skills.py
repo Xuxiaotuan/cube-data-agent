@@ -17,6 +17,7 @@ class SkillDefinition(BaseModel):
     version: str = "0.1.0"
     description: str = ""
     executor_type: str = "generic_query"
+    instructions: str = ""
     allowed_views: list[str] = Field(default_factory=list)
     supported_intents: list[str] = Field(default_factory=list)
     default_time_dimension: str | None = None
@@ -41,7 +42,14 @@ class SkillRegistry:
             skill_dir = root / name
             patterns = cls._load_yaml(skill_dir / "analysis_patterns.yaml").get("patterns", {})
             rules = cls._load_yaml(skill_dir / "decomposition_rules.yaml").get("rules", [])
-            definitions[name] = SkillDefinition(**item, patterns=patterns, rules=rules)
+            instructions_path = skill_dir / "SKILL.md"
+            instructions = instructions_path.read_text(encoding="utf-8") if instructions_path.exists() else ""
+            definitions[name] = SkillDefinition(
+                **item,
+                patterns=patterns,
+                rules=rules,
+                instructions=instructions,
+            )
         return cls(definitions)
 
     @staticmethod
@@ -55,6 +63,13 @@ class SkillRegistry:
             return self.skills[name]
         except KeyError as exc:
             raise ValueError(f"unknown skill: {name}") from exc
+
+    def pattern_for(self, skill_name: str, intent: str) -> dict[str, Any]:
+        return self.get(skill_name).patterns.get(intent, {})
+
+    def instructions_for_views(self, views: set[str]) -> str:
+        selected = [skill.instructions for skill in self.skills.values() if views & set(skill.allowed_views)]
+        return "\n\n".join(item for item in selected if item)
 
     def select(self, plan: AnalysisPlan) -> SkillDefinition:
         candidates = [

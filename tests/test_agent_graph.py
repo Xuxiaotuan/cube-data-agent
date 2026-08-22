@@ -134,6 +134,44 @@ async def test_graph_applies_region_replacement_to_follow_up():
 
 
 @pytest.mark.asyncio
+async def test_graph_persists_canonical_semantic_frame():
+    plan = AnalysisPlan(
+        intent="breakdown",
+        metric_concept="销售额",
+        dimension_concepts=["区域"],
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    graph = build_sales_graph(
+        llm=FakeChatModel(),
+        cube_client=BreakdownCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+    )
+    result = await graph.ainvoke({"question": "按区域拆分7月销售额"})
+    frame = result["semantic_frame"]
+    assert frame.measure == "sales.net_revenue"
+    assert frame.dimensions == ["sales.region"]
+    assert frame.time_dimension == "sales.order_date"
+
+
+@pytest.mark.asyncio
+async def test_skill_pattern_supplies_default_trend_granularity():
+    plan = AnalysisPlan(
+        intent="trend",
+        metric_concept="销售额",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    graph = build_sales_graph(
+        llm=FakeChatModel(),
+        cube_client=FakeCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+    )
+    result = await graph.ainvoke({"question": "看7月销售趋势"})
+    assert result["cube_query"]["timeDimensions"][0]["granularity"] == "month"
+
+
+@pytest.mark.asyncio
 async def test_breakdown_answer_evidence_keeps_all_rows():
     plan = AnalysisPlan(
         intent="breakdown",

@@ -1,5 +1,5 @@
 patterns:
-  stock_lookup:
+  metric_lookup:
     measures: [inventory.stock_available]
-  stock_breakdown:
+  breakdown:
     dimensions: [inventory.region, inventory.product_category]

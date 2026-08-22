@@ -285,6 +285,12 @@ P0 结果正确性约束：`EvidencePack.result_sets` 保存每个查询的完�
 P1 Skill Runtime：Skill Manifest 通过 `version` 和 `executor_type` 声明执行方式。LangGraph
 只调用 Executor Registry，不再按 Skill 名称维护分支；当前提供 `generic_query` 和
 `driver_decomposition` 两类执行器。新增复用已有执行器的 Skill 不需要修改主图路由。
+
+P2 语义运行时：`SemanticCatalog` 从 Cube `/meta` 构建 `SemanticIndex`，优先解析 Member
+ID 和 `ai_context` 别名；checkpoint 保存 canonical `SemanticFrame`，并保留原有
+`semantic_context` 兼容投影。Skill Registry 加载 `SKILL.md`，其 instructions 进入
+Planner/Answerer 上下文；`analysis_patterns.yaml` 参与默认 measures、dimensions 和
+granularity 的确定性编译。
 | Cube | 业务语义、查询编译、访问策略、缓存 | 对话状态 |
 | Database | 原始数据计算 | 暴露给 Agent |
 

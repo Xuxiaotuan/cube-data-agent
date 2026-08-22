@@ -51,6 +51,12 @@ SSE 使用 LangGraph 原生 `graph.astream_events(..., version="v2")`：服务�
 Skill Runtime 使用 `executor_type` Dispatcher：普通查询使用 `generic_query`，根因分析
 使用 `driver_decomposition`。新增使用已有执行器的 Skill 只需更新 `skills/catalog.yaml`，
 不需要在 LangGraph 主图增加新的 Skill 分支；每个 Skill 同时记录版本号。
+
+P2 已将 Cube `/meta` 中的 `ai_context` 构建为 `SemanticIndex`，成员解析优先使用
+canonical Member ID 和 Cube 别名。LangGraph checkpoint 同时保存 canonical `SemanticFrame`
+（例如 `sales.net_revenue`、`sales.region`），而 `semantic_context` 继续作为兼容投影。
+Skill 的 `SKILL.md` 会进入 Planner/Answerer 上下文，`analysis_patterns.yaml` 会参与默认
+指标、维度和粒度编译。
        → 多轮操作与问题理解 → Skill 路由
        → CubeTools → Cube API → PostgreSQL
        → Skill 子图 → EvidencePack → 中文回答

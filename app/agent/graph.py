@@ -63,8 +63,9 @@ def build_sales_graph(
     answerer: BaseChatModel | None = None,
     skill_registry: SkillRegistry | None = None,
 ):
-    allowed_views = allowed_views or {"sales", "inventory"}
+    allowed_views = set(catalog.views) if allowed_views is None else allowed_views
     skill_registry = skill_registry or SkillRegistry.from_directory()
+    skill_registry.validate_against_catalog(catalog, allowed_views)
     # DeepSeek's current API supports tool/function calling for structured output;
     # its OpenAI JSON-schema response_format is not enabled for this model.
     structured_llm = None if planner else llm.with_structured_output(AnalysisPlan, method="function_calling")
@@ -84,7 +85,7 @@ def build_sales_graph(
             plan = planner(state["question"], state.get("semantic_context", {}))
         else:
             messages = [
-                ("system", PLANNER_SYSTEM),
+                ("system", PLANNER_SYSTEM + "\n当前 Cube Semantic Context：\n" + catalog.build_prompt_context(allowed_views)),
                 ("human", f"当前问题：{state['question']}\n已确认上下文：{state.get('semantic_context', {})}"),
             ]
             plan = structured_llm.invoke(messages)
@@ -144,7 +145,8 @@ def build_sales_graph(
     def compile_and_validate(state: AgentState) -> AgentState:
         plan = state["resolved_plan"]
         if state["analysis_plan"].intent == "root_cause":
-            named_queries = build_root_cause_queries(plan)
+            rules = state.get("skill_definition", {}).get("rules", [])
+            named_queries = build_root_cause_queries(plan, rules[0] if rules else None)
         else:
             named_queries = [("main", compiler.compile(plan))]
         compiled = [
@@ -223,9 +225,10 @@ def build_sales_graph(
     def compose_answer(state: AgentState) -> AgentState:
         data = state["evidence"]["data"]
         if answerer:
+            evidence_pack = state["evidence_pack"].model_dump()
             response = answerer.invoke([
                 ("system", "你是业务数据分析助手。只能依据给定 evidence 回答，不得编造数据。用中文简洁说明结果、口径和时间范围。"),
-                ("human", f"问题：{state['question']}\nEvidence：{state['evidence']}"),
+                ("human", f"问题：{state['question']}\nEvidencePack：{evidence_pack}"),
             ])
             answer = response.content if isinstance(response.content, str) else str(response.content)
         elif not data:

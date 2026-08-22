@@ -7,6 +7,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.cube.contracts import AnalysisPlan
+from app.cube.catalog import SemanticCatalog
 
 
 class SkillDefinition(BaseModel):
@@ -74,3 +75,25 @@ class SkillRegistry:
                 f"skill {skill_name} maximum dimensions is {skill.max_dimensions}"
             )
         return skill
+
+    def validate_against_catalog(
+        self,
+        catalog: SemanticCatalog,
+        allowed_views: set[str] | None = None,
+    ) -> None:
+        for skill in self.skills.values():
+            if allowed_views is not None and not set(skill.allowed_views) & allowed_views:
+                continue
+            for view in skill.allowed_views:
+                if allowed_views is not None and view not in allowed_views:
+                    continue
+                if not catalog.has_view(view):
+                    raise ValueError(f"skill {skill.name} references unknown view: {view}")
+            for member_name, kind in (
+                (skill.default_measure, "measure"),
+                (skill.default_time_dimension, "dimension"),
+            ):
+                if member_name and "." in member_name:
+                    view, _ = member_name.split(".", 1)
+                    if not catalog.has_member(view, member_name, kind):
+                        raise ValueError(f"skill {skill.name} references unknown {kind}: {member_name}")

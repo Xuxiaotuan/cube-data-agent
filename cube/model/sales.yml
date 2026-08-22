@@ -12,14 +12,26 @@ cubes:
         filters:
           - sql: "{CUBE}.order_status = 'completed'"
         meta:
-          ai_context: >
-            用户询问销售额、收入、营收或 GMV 净额时使用此指标；
-            不得使用原始支付金额代替。
+          ai_context:
+            definition: 已完成订单的净销售额，支付金额扣除退款金额。
+            use_when: [销售额, 收入, 营收, GMV净额, 净收入]
+            do_not_use_when: [支付金额, 原始金额, 退款金额]
+            constraints:
+              required_filter: order_status = completed
+              aggregation: sum
+              currency: CNY
+              timezone: Asia/Shanghai
+            caveats: [不包含未完成订单, 已扣除退款, 不得与原始支付金额混用]
 
       - name: order_count
         sql: "{CUBE}.order_id"
         type: count_distinct
         description: 已完成的去重订单数量
+        meta:
+          ai_context:
+            definition: 已完成订单的去重订单数。
+            use_when: [订单量, 订单数, 订单数量]
+            constraints: {aggregation: count_distinct, required_filter: order_status = completed}
         filters:
           - sql: "{CUBE}.order_status = 'completed'"
 
@@ -28,6 +40,11 @@ cubes:
         type: number
         format: currency
         description: 净销售额除以订单量，即平均客单价
+        meta:
+          ai_context:
+            definition: 净销售额除以已完成订单量。
+            use_when: [客单价, 平均订单金额, 平均订单价值]
+            caveats: [订单量为0时结果为空]
 
     dimensions:
       - name: order_date
@@ -55,9 +72,15 @@ views:
   - name: sales
     description: 销售额、订单量、客单价及其区域、渠道和商品分析
     meta:
-      ai_context: >
-        销售分析的主要视图。用户询问销售、收入、订单、客单价、
-        区域、渠道或商品表现时，优先使用此视图。
+      ai_context:
+        business_domain: sales
+        use_when: [销售, 收入, 订单, 客单价, 区域, 渠道, 类目, 商品表现]
+        default_measure: sales.net_revenue
+        default_time_dimension: sales.order_date
+        preferred_dimensions: [sales.region, sales.channel, sales.product_category]
+        forbidden_dimensions: [sales.product_name]
+        supported_intents: [metric_lookup, trend, breakdown, period_comparison, root_cause]
+        query_notes: [商品分析优先使用 product_category, 高基数商品名称需要明确请求]
     cubes:
       - join_path: sales_facts
         includes:

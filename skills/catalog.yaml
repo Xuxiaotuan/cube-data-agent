@@ -10,7 +10,7 @@ skills:
     supported_intents: [root_cause]
     default_time_dimension: sales.order_date
     default_measure: sales.net_revenue
-    max_dimensions: 2
+    max_dimensions: 5
   - name: inventory_analytics
     allowed_views: [inventory]
     supported_intents: [metric_lookup, trend, breakdown]

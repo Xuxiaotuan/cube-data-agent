@@ -7,14 +7,27 @@ cubes:
         sql: "{CUBE}.stock_on_hand"
         type: sum
         description: 当前库存量
+        meta:
+          ai_context:
+            definition: 库存快照中的在库数量。
+            use_when: [在库库存, 当前库存]
       - name: stock_reserved
         sql: "{CUBE}.stock_reserved"
         type: sum
         description: 已预留库存量
+        meta:
+          ai_context:
+            definition: 已被订单或业务预留、不可自由使用的库存数量。
+            use_when: [预留库存, 锁定库存]
       - name: stock_available
         sql: "{CUBE}.stock_on_hand - {CUBE}.stock_reserved"
         type: sum
         description: 可用库存量
+        meta:
+          ai_context:
+            definition: 在库库存减去预留库存。
+            use_when: [可用库存, 可售库存, 可用量]
+            formula: stock_on_hand - stock_reserved
     dimensions:
       - name: snapshot_date
         sql: "{CUBE}.snapshot_date"
@@ -37,7 +50,15 @@ views:
   - name: inventory
     description: 库存量、预留量和可用库存分析
     meta:
-      ai_context: 用户询问库存、缺货、可用库存时使用此视图。
+      ai_context:
+        business_domain: inventory
+        use_when: [库存, 缺货, 可用库存, 在库库存, 预留库存]
+        default_measure: inventory.stock_available
+        default_time_dimension: inventory.snapshot_date
+        preferred_dimensions: [inventory.region, inventory.product_category]
+        forbidden_dimensions: [inventory.product_name]
+        supported_intents: [metric_lookup, trend, breakdown]
+        query_notes: [库存是快照数据, 不要与销售订单量混用]
     cubes:
       - join_path: inventory_facts
         includes:

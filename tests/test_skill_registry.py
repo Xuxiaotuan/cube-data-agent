@@ -4,6 +4,7 @@ import pytest
 
 from app.agent.skills import SkillRegistry
 from app.cube.contracts import AnalysisPlan
+from app.cube.catalog import SemanticCatalog
 
 
 def test_registry_loads_skill_metadata_and_patterns():
@@ -37,3 +38,13 @@ def test_registry_rejects_too_many_dimensions_for_skill():
     )
     with pytest.raises(ValueError, match="maximum dimensions"):
         registry.validate_plan("sales_analytics", plan)
+
+
+def test_registry_validates_defaults_against_cube_catalog():
+    registry = SkillRegistry.from_directory(Path("skills"))
+    catalog = SemanticCatalog.from_meta({"cubes": [{
+        "name": "sales", "type": "view",
+        "measures": [{"name": "sales.net_revenue"}],
+        "dimensions": [{"name": "sales.order_date"}],
+    }]})
+    registry.validate_against_catalog(catalog, {"sales"})

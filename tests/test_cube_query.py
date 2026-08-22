@@ -16,6 +16,7 @@ def catalog():
             "dimensions": [
                 {"name": "sales.order_date", "type": "time"},
                 {"name": "sales.region", "type": "string"},
+                {"name": "sales.product_category", "type": "string"},
             ],
         }],
     })
@@ -35,6 +36,23 @@ def test_compiler_emits_cube_rest_query():
 
 def test_catalog_resolves_di_qu_to_region():
     assert catalog().resolve_concept("sales", "地区", "dimension") == "sales.region"
+
+
+def test_catalog_resolves_inventory_snapshot_synonym():
+    inventory = SemanticCatalog.from_meta({"cubes": [{
+        "name": "inventory", "type": "view",
+        "measures": [{"name": "inventory.stock_available"}],
+        "dimensions": [{"name": "inventory.snapshot_date"}],
+    }]})
+    assert inventory.resolve_concept("inventory", "快照日期", "dimension") == "inventory.snapshot_date"
+
+
+def test_catalog_resolves_product_category_synonym():
+    assert catalog().resolve_concept("sales", "商品类目", "dimension") == "sales.product_category"
+
+
+def test_catalog_resolves_order_date_synonym():
+    assert catalog().resolve_concept("sales", "订单日期", "dimension") == "sales.order_date"
 
 
 def test_validator_rejects_unknown_member():

@@ -41,3 +41,18 @@ def test_root_cause_normalizes_two_month_question_to_last_month():
     assert queries["current"].time_dimensions[0].date_range == ["2026-07-01", "2026-07-31"]
     assert queries["previous"].time_dimensions[0].date_range == ["2026-06-01", "2026-06-30"]
     assert queries["current"].dimensions == []
+
+
+def test_root_cause_queries_use_skill_decomposition_rule():
+    plan = ResolvedPlan(
+        view="sales",
+        measures=["sales.net_revenue"],
+        time_dimension="sales.order_date",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    queries = dict(build_root_cause_queries(plan, {
+        "measures": ["sales.net_revenue"],
+        "breakdowns": ["sales.channel"],
+    }))
+    assert queries["current"].measures == ["sales.net_revenue"]
+    assert "channel_current" in queries

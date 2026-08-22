@@ -6,6 +6,8 @@ Python + LangGraph + DeepSeek Flash + Cube + PostgreSQL。
 
 Skill 由 `skills/catalog.yaml` 驱动。启动时会加载每个 Skill 的允许 View、支持的 Intent、默认指标/时间维度、最大分析维度和分析模式；LangGraph 路由和计划校验都使用这份 Registry，而不是只依赖硬编码分支。超过 Skill 约束的计划会在 Cube 查询前被拦截。
 
+Cube Semantic Model 中的 `meta.ai_context` 现在也会进入 DeepSeek 的规划上下文，包含指标定义、同义词、使用/禁用场景、过滤条件、默认维度和业务注意事项；程序仍会用 SemanticCatalog 和 Cube Validator 做最终硬校验。
+
 ## Local setup
 
 ```bash

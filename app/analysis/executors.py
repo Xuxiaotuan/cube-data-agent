@@ -32,12 +32,20 @@ def _driver_decomposition(state: dict[str, Any]) -> dict[str, Any]:
     results = state["cube_results"]
     current = (results.get("current", {}).get("data") or [{}])[0]
     previous = (results.get("previous", {}).get("data") or [{}])[0]
-    current_revenue = current.get("sales.net_revenue", "0")
-    previous_revenue = previous.get("sales.net_revenue", "0")
-    total_delta = decimal(current_revenue) - decimal(previous_revenue)
     rules = state.get("skill_definition", {}).get("rules", [])
-    selection = rules[0].get("driver_selection", {}) if rules else {}
     query_specs = state.get("query_specs", state["cube_queries"])
+    recipe = rules[0] if rules else {}
+    baseline_specs = [spec for spec in query_specs if spec.get("role") == "baseline"]
+    primary_measure = recipe.get("primary_measure") or next(
+        (spec.get("measure") for spec in baseline_specs if spec.get("period") == "current"),
+        None,
+    )
+    if not primary_measure:
+        raise ValueError("driver decomposition requires a primary measure")
+    current_value = current.get(primary_measure, "0")
+    previous_value = previous.get(primary_measure, "0")
+    total_delta = decimal(current_value) - decimal(previous_value)
+    selection = recipe.get("driver_selection", {})
     result_sets = []
     for spec in query_specs:
         rows = results.get(spec["name"], {}).get("data", [])
@@ -77,7 +85,8 @@ def _driver_decomposition(state: dict[str, Any]) -> dict[str, Any]:
         "data": {
             "current": current,
             "previous": previous,
-            "net_revenue_change_percent": percent_change(current_revenue, previous_revenue),
+            "measure": primary_measure,
+            "change_percent": percent_change(current_value, previous_value),
             "drivers": drivers,
         },
     }

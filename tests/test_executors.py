@@ -18,3 +18,22 @@ def test_executor_registry_rejects_unknown_executor():
         assert "unknown executor" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("expected unknown executor error")
+
+
+def test_driver_executor_uses_recipe_primary_measure():
+    result = ExecutorRegistry.default().execute("driver_decomposition", {
+        "cube_results": {
+            "current": {"data": [{"inventory.stock_available": "120"}]},
+            "previous": {"data": [{"inventory.stock_available": "100"}]},
+            "region_current": {"data": [{"inventory.region": "华东", "inventory.stock_available": "120"}]},
+            "region_previous": {"data": [{"inventory.region": "华东", "inventory.stock_available": "100"}]},
+        },
+        "cube_queries": [{"name": "current"}, {"name": "previous"}],
+        "query_specs": [
+            {"name": "current", "role": "baseline", "period": "current", "measure": "inventory.stock_available"},
+            {"name": "previous", "role": "baseline", "period": "previous", "measure": "inventory.stock_available"},
+        ],
+        "skill_definition": {"rules": [{"primary_measure": "inventory.stock_available"}]},
+    })
+    assert result["evidence"]["data"]["measure"] == "inventory.stock_available"
+    assert result["evidence"]["data"]["change_percent"] == 20.0

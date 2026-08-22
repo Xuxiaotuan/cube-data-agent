@@ -35,10 +35,12 @@ def build_root_cause_query_specs(
         current_start = current_end.replace(day=1)
     previous_start, previous_end = previous_period(current_start, current_end)
     rule = decomposition_rule or {}
-    measures = rule.get("measures") or [
-        "sales.net_revenue", "sales.order_count", "sales.average_order_value"
-    ]
-    breakdowns = rule.get("breakdowns") or ["sales.product_category", "sales.channel"]
+    configured_measures = rule.get("measures") or plan.measures
+    primary_measure = rule.get("primary_measure") or (configured_measures[0] if configured_measures else None)
+    if not primary_measure:
+        raise ValueError("root cause analysis requires a primary measure")
+    measures = configured_measures or [primary_measure]
+    breakdowns = rule.get("breakdowns") or []
     specs: list[AnalysisQuerySpec] = []
     compiler = CubeQueryCompiler()
     for label, date_range in (("current", (current_start, current_end)), ("previous", (previous_start, previous_end))):
@@ -64,7 +66,7 @@ def build_root_cause_query_specs(
             breakdown_id = dimension.rsplit(".", 1)[-1].replace("product_", "")
         for period_name, date_range in (("current", (current_start, current_end)), ("previous", (previous_start, previous_end))):
             query_plan = plan.model_copy(update={
-                "measures": ["sales.net_revenue"],
+                "measures": [primary_measure],
                 "dimensions": [dimension],
                 "date_range": date_range,
                 "granularity": "month",
@@ -73,7 +75,7 @@ def build_root_cause_query_specs(
                 query_id=f"{breakdown_id}_{period_name}",
                 role="breakdown",
                 period=period_name,
-                measure="sales.net_revenue",
+                measure=primary_measure,
                 breakdown_id=breakdown_id,
                 breakdown_member=dimension,
                 query=compiler.compile(query_plan),

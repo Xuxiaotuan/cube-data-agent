@@ -46,9 +46,16 @@ class SemanticIndex:
         for view, members in views.items():
             for member in members.values():
                 aliases = {member.name, member.name.rsplit(".", 1)[-1], *cls._context_values(member.meta)}
-                member_aliases[(view, member.kind)] = {
-                    alias.casefold(): member.name for alias in aliases
-                }
+                bucket = member_aliases.setdefault((view, member.kind), {})
+                for alias in aliases:
+                    normalized = alias.casefold()
+                    existing = bucket.get(normalized)
+                    if existing is not None and existing != member.name:
+                        raise ValueError(
+                            f"ambiguous semantic alias: {alias} maps to both "
+                            f"{existing} and {member.name}"
+                        )
+                    bucket[normalized] = member.name
         view_aliases: dict[str, str] = {}
         for view, meta in view_meta.items():
             aliases = {view, *cls._context_values(meta)}

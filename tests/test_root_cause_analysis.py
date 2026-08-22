@@ -34,6 +34,21 @@ def test_root_cause_period_queries_force_month_granularity():
     assert all(spec.query.time_dimensions[0].granularity == "month" for spec in baseline)
 
 
+def test_root_cause_without_recipe_does_not_invent_sales_breakdowns():
+    specs = build_root_cause_query_specs(sales_plan())
+    assert {spec.role for spec in specs} == {"baseline"}
+
+
+def test_root_cause_queries_use_recipe_primary_measure():
+    plan = sales_plan().model_copy(update={"measures": ["inventory.stock_available"]})
+    specs = build_root_cause_query_specs(plan, {
+        "primary_measure": "inventory.stock_available",
+        "breakdowns": ["inventory.region"],
+    })
+    assert {spec.measure for spec in specs} == {"inventory.stock_available"}
+    assert all("inventory.stock_available" in spec.query.measures for spec in specs)
+
+
 def test_driver_contributions_include_previous_only_members():
     rows = calculate_driver_contributions(
         current_rows=[{"sales.region": "华东", "sales.net_revenue": "110"}],

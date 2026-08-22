@@ -69,6 +69,37 @@ def test_catalog_resolves_member_alias_from_cube_ai_context():
     assert semantic.resolve_concept("sales", "毛利额", "measure") == "sales.net_revenue"
 
 
+def test_catalog_keeps_aliases_for_multiple_members_in_one_view():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "sales",
+            "type": "view",
+            "measures": [
+                {"name": "sales.net_revenue", "meta": {"ai_context": {"aliases": ["销售额"]}}},
+                {"name": "sales.order_count", "meta": {"ai_context": {"aliases": ["订单量"]}}},
+            ],
+            "dimensions": [],
+        }],
+    })
+    assert semantic.resolve_concept("sales", "销售额", "measure") == "sales.net_revenue"
+    assert semantic.resolve_concept("sales", "订单量", "measure") == "sales.order_count"
+
+
+def test_catalog_rejects_ambiguous_member_aliases():
+    with pytest.raises(ValueError, match="ambiguous semantic alias"):
+        SemanticCatalog.from_meta({
+            "cubes": [{
+                "name": "sales",
+                "type": "view",
+                "measures": [
+                    {"name": "sales.net_revenue", "meta": {"ai_context": {"aliases": ["收入"]}}},
+                    {"name": "sales.order_count", "meta": {"ai_context": {"aliases": ["收入"]}}},
+                ],
+                "dimensions": [],
+            }],
+        })
+
+
 def test_catalog_resolves_view_alias_from_cube_ai_context():
     semantic = SemanticCatalog.from_meta({
         "cubes": [{

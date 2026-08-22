@@ -37,6 +37,12 @@ The first runnable vertical slice is a sales query through Cube's REST API. The 
 
 ```text
 用户问题 → FastAPI/SSE → LangGraph State
+
+SSE 使用 LangGraph 原生 `graph.astream_events(..., version="v2")`：服务端不再手工伪造
+`planning/querying/analyzing/answering` 节点事件，而是直接转发 `on_chain_*`、
+`on_chat_model_*` 等事件。每条 `langgraph` SSE 的 `data` 保留原生事件名、节点名、
+`run_id`、`parent_ids`、metadata 和 data；流末尾追加 `completed`（或 `clarification`）
+作为前端消费结果的稳定终止事件。
        → 多轮操作与问题理解 → Skill 路由
        → CubeTools → Cube API → PostgreSQL
        → Skill 子图 → EvidencePack → 中文回答

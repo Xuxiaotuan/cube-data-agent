@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-import time
-from uuid import uuid4
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+import time
+from typing import Any, AsyncIterator
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
@@ -26,6 +26,27 @@ class MessageRequest(BaseModel):
 
 def sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+
+
+def _native_sse_payload(event: dict[str, Any], *, run_id: str, thread_id: str) -> dict[str, Any]:
+    """Serialize one LangGraph ``astream_events(version='v2')`` event for SSE."""
+    return {
+        "run_id": run_id,
+        "thread_id": thread_id,
+        "event": event.get("event"),
+        "name": event.get("name"),
+        "run_id_native": event.get("run_id"),
+        "parent_ids": event.get("parent_ids", []),
+        "tags": event.get("tags", []),
+        "metadata": event.get("metadata", {}),
+        "data": event.get("data", {}),
+    }
+
+
+def _event_output(event: dict[str, Any]) -> dict[str, Any] | None:
+    data = event.get("data")
+    output = data.get("output") if isinstance(data, dict) else None
+    return output if isinstance(output, dict) else None
 
 
 @asynccontextmanager
@@ -50,7 +71,7 @@ async def lifespan(app: FastAPI):
         yield
 
 
-app = FastAPI(title="Cube Data Agent", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Cube Data Agent", version="0.2.0", lifespan=lifespan)
 
 
 @app.get("/healthz")
@@ -66,36 +87,44 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
     async def event_stream() -> AsyncIterator[str]:
         run_id = f"run_{uuid4().hex}"
         started = time.perf_counter()
-        yield sse("planning", {"run_id": run_id, "thread_id": thread_id, "node": "understand_question"})
         try:
             principal = principal_from_request(request)
             token = create_cube_token(get_settings(), principal)
-            yield sse("querying", {"run_id": run_id, "node": "execute_cube_query"})
+            final_state: dict[str, Any] | None = None
             with request.app.state.cube_client.token_context(token):
-                result = await graph.ainvoke({"question": body.question}, config)
-            if result.get("needs_clarification"):
-                yield sse("clarification", {"run_id": run_id, "node": "clarify", "answer": result["answer"]})
+                async for native_event in graph.astream_events(
+                    {"question": body.question}, config=config, version="v2"
+                ):
+                    # The SSE stream is a direct transport of native LangGraph events.
+                    yield sse("langgraph", _native_sse_payload(native_event, run_id=run_id, thread_id=thread_id))
+                    output = _event_output(native_event)
+                    if output and ("answer" in output or output.get("needs_clarification")):
+                        final_state = {**(final_state or {}), **output}
+            if final_state is None:
+                raise RuntimeError("LangGraph stream ended without a final state")
+            if final_state.get("needs_clarification"):
+                yield sse("clarification", {
+                    "run_id": run_id,
+                    "thread_id": thread_id,
+                    "answer": final_state.get("answer", ""),
+                })
                 return
+            evidence = final_state.get("evidence", {})
             request.app.state.audit.record(
                 run_id=run_id,
                 thread_id=thread_id,
-                query=result["cube_query"],
-                skill=result.get("selected_skill"),
+                query=final_state.get("cube_query", {}),
+                skill=final_state.get("selected_skill"),
                 model_version=request.app.state.catalog.model_version,
                 latency_ms=round((time.perf_counter() - started) * 1000),
-                result_row_count=result["evidence"]["row_count"],
+                result_row_count=evidence.get("row_count"),
             )
-            yield sse("analyzing", {
-                "run_id": run_id,
-                "node": result.get("selected_skill", "analyze_results"),
-                "row_count": result["evidence"]["row_count"],
-            })
-            yield sse("answering", {"run_id": run_id, "node": "compose_answer"})
             yield sse("completed", {
                 "run_id": run_id,
-                "answer": result["answer"],
-                "evidence": result["evidence"],
-                "semantic_context": result.get("semantic_context", {}),
+                "thread_id": thread_id,
+                "answer": final_state.get("answer", ""),
+                "evidence": evidence,
+                "semantic_context": final_state.get("semantic_context", {}),
             })
         except CubeClientError as exc:
             request.app.state.audit.record(

@@ -1,4 +1,4 @@
-from app.api import sse
+from app.api import _event_output, _native_sse_payload, sse
 
 
 def test_sse_event_is_valid_and_keeps_chinese_text():
@@ -9,6 +9,23 @@ def test_sse_event_is_valid_and_keeps_chinese_text():
 
 
 def test_sse_event_can_carry_graph_trace_metadata():
-    payload = sse("planning", {"run_id": "run-1", "node": "understand_question"})
+    payload = sse("langgraph", {"run_id": "run-1", "event": "on_chain_start", "name": "understand_question"})
     assert '"run_id": "run-1"' in payload
-    assert '"node": "understand_question"' in payload
+    assert '"name": "understand_question"' in payload
+
+
+def test_native_langgraph_event_is_transported_without_manual_node_mapping():
+    native = {
+        "event": "on_chain_start",
+        "name": "understand_question",
+        "run_id": "native-1",
+        "parent_ids": [],
+        "tags": [],
+        "metadata": {"langgraph_node": "understand_question"},
+        "data": {"input": {"question": "查询销售额"}},
+    }
+    payload = _native_sse_payload(native, run_id="run-1", thread_id="thread-1")
+    assert payload["event"] == "on_chain_start"
+    assert payload["name"] == "understand_question"
+    assert payload["metadata"]["langgraph_node"] == "understand_question"
+    assert _event_output({"data": {"output": {"answer": "ok"}}}) == {"answer": "ok"}

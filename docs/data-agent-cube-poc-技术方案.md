@@ -269,6 +269,14 @@ Cube query count = 6
 | LangGraph | 多轮状态、澄清、Skill 路由、查询流程和恢复 | 数据库访问 |
 | LLM | 意图理解、分析计划、结果表达 | SQL、贡献度心算、权限判断 |
 | Skill | 分析模式、默认偏好、分解顺序 | 指标 SQL、表结构、Join |
+
+### SSE（新版本）
+
+`POST /threads/{thread_id}/messages` 直接消费 `graph.astream_events(input, config,
+version="v2")`。服务端将每个原生 LangGraph 事件以 `event: langgraph` 转发，保留
+`event`、`name`、`run_id`、`parent_ids`、`tags`、`metadata` 和 `data`，不再维护一套
+手工的 planning/querying/analyzing/answering 节点事件映射。图流结束后发送一个稳定的
+`completed` 或 `clarification` 事件，分别承载最终状态或澄清问题；异常仍发送 `failed`。
 | Cube | 业务语义、查询编译、访问策略、缓存 | 对话状态 |
 | Database | 原始数据计算 | 暴露给 Agent |
 
@@ -820,7 +828,7 @@ Database：原始数据存储和计算
 - 销售、库存、根因分析已接入独立 LangGraph 子图，Cube 继续作为稳定的数据执行工具。
 - Cube Tool 增加带 `tool_call_id` 与查询摘要的受治理执行入口。
 - 分析阶段增加 `EvidencePack`，回答可以回放到查询、时间范围和关键数值。
-- SSE 增加 `run_id`、节点名和 `answering` 事件；新增 LangGraph 路由评测样例。
+- SSE 已改为原生 `astream_events(version="v2")` 事件转发，保留 `run_id`、节点名、父子运行关系和 metadata；新增 LangGraph 路由评测样例。
 - 本轮不修改 Cube 模型、PostgreSQL、Docker、JWT 和 `.env`。
 
 ### Skill Registry

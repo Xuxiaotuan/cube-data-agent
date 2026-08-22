@@ -1,6 +1,8 @@
 # Cube Data Agent POC
 
-Python + LangGraph + DeepSeek Flash + Cube + PostgreSQL.
+Python + LangGraph + DeepSeek Flash + Cube + PostgreSQL。
+
+这是一个“Cube 作为唯一数据入口”的 LangGraph Data Agent POC：LLM 负责理解问题和生成结构化计划，LangGraph 负责状态与流程，Cube 负责语义模型、查询校验和数据访问。
 
 ## Local setup
 
@@ -23,11 +25,120 @@ uvicorn app.api:app --reload
 
 The first runnable vertical slice is a sales query through Cube's REST API. The agent never connects to PostgreSQL directly.
 
-## Architecture and real conversations
+## 当前架构
 
-- [完整技术方案与真实对话示例](docs/data-agent-cube-poc-技术方案.md)
-- [当前架构图](docs/assets/cube-data-agent-当前架构.png)
-- [LangGraph 流程图](docs/assets/cube-data-agent-langgraph-流程图.png)
+![Cube Data Agent 当前架构](docs/assets/cube-data-agent-当前架构.png)
+
+架构核心链路：
+
+```text
+用户问题 → FastAPI/SSE → LangGraph State
+       → 多轮操作与问题理解 → Skill 路由
+       → CubeTools → Cube API → PostgreSQL
+       → Skill 子图 → EvidencePack → 中文回答
+```
+
+## LangGraph 流程图
+
+![LangGraph Data Agent 流程图](docs/assets/cube-data-agent-langgraph-流程图.png)
+
+矢量图：[当前架构 SVG](docs/assets/cube-data-agent-当前架构.svg) · [LangGraph 流程 SVG](docs/assets/cube-data-agent-langgraph-流程图.svg)
+
+## 真实对话示例
+
+以下示例是在 `conda activate xxt` 环境中，使用真实 DeepSeek、运行中的 Cube API 和 PostgreSQL 执行得到的，不是 Fake LLM 或模拟结果。
+
+### 示例 1：查询销售额
+
+用户：
+
+> 查询 2026 年 7 月销售额
+
+LangGraph 路由：
+
+```text
+Skill: sales_analytics
+Intent: metric_lookup
+Cube Query: 1 条
+Measure: sales.net_revenue
+时间: 2026-07-01 ~ 2026-07-31
+```
+
+真实结果：
+
+```text
+2026 年 7 月销售额：576508.00 元
+```
+
+### 示例 2：查询库存
+
+用户：
+
+> 查询 2026 年 7 月可用库存
+
+LangGraph 路由：
+
+```text
+Skill: inventory_analytics
+Intent: metric_lookup
+Cube Query: 1 条
+Measure: inventory.stock_available
+```
+
+真实结果：
+
+```text
+2026 年 7 月可用库存：53152
+```
+
+### 示例 3：多轮替换区域
+
+第一轮：
+
+> 查询 2026 年 7 月销售额
+
+第二轮：
+
+> 换成华东看看
+
+LangGraph 状态变化：
+
+```text
+TurnOperation: replace_filter
+Filter: sales.region = 华东
+```
+
+真实结果：
+
+```text
+华东区域 2026 年 7 月销售额：146744.00 元
+```
+
+### 示例 4：根因分析与事实纠错
+
+用户：
+
+> 2026 年 7 月销售额为什么比 6 月低？
+
+LangGraph 路由：
+
+```text
+Skill: root_cause_analysis
+Intent: root_cause
+Cube Query: 6 条
+```
+
+真实确定性计算：
+
+```text
+7 月销售额：576508.00
+6 月销售额：554400.00
+环比变化：+3.99%
+```
+
+因此 Agent 没有顺着问题假设编造“下降原因”，而是返回：实际数据表明 7 月比 6 月高 3.99%。
+
+更多组件说明、Query 结构、权限边界和完整真实对话记录见：[完整技术方案与真实对话示例](docs/data-agent-cube-poc-技术方案.md)。
 
 ## Local services
 

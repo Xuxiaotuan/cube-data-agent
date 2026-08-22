@@ -71,4 +71,4 @@
 - [x] Run full tests, Ruff, diff check, and smoke.
 - [x] Run real sales, inventory, follow-up, and root-cause requests.
 - [x] Scan staged changes for secrets.
-- [ ] Commit and push only P3 files.
+- [x] Commit and push only P3 files.

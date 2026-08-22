@@ -2,11 +2,22 @@
 
 Python + LangGraph + DeepSeek Flash + Cube + PostgreSQL。
 
-这是一个“Cube 作为唯一数据入口”的 LangGraph Data Agent POC：LLM 负责理解问题和生成结构化计划，LangGraph 负责状态与流程，Cube 负责语义模型、查询校验和数据访问。
+这是一个“Cube 作为唯一数据入口”的 LangGraph Data Agent POC。先看三张图，再看下面的启动命令和真实对话：
 
-Skill 由 `skills/catalog.yaml` 驱动。启动时会加载每个 Skill 的允许 View、支持的 Intent、默认指标/时间维度、最大分析维度和分析模式；LangGraph 路由和计划校验都使用这份 Registry，而不是只依赖硬编码分支。超过 Skill 约束的计划会在 Cube 查询前被拦截。
+![总体架构](docs/assets/cube-data-agent-readme-overview.png)
 
-Cube Semantic Model 中的 `meta.ai_context` 现在也会进入 DeepSeek 的规划上下文，包含指标定义、同义词、使用/禁用场景、过滤条件、默认维度和业务注意事项；程序仍会用 SemanticCatalog 和 Cube Validator 做最终硬校验。
+![一次请求的 LangGraph 流程](docs/assets/cube-data-agent-readme-request-flow.png)
+
+![P0–P3 演进与边界分工](docs/assets/cube-data-agent-readme-roadmap.png)
+
+| 组件 | 只负责什么 | 不负责什么 |
+|---|---|---|
+| DeepSeek Flash | 理解问题、提出结构化计划、生成中文回答 | 不直接查 PostgreSQL，不绕过校验 |
+| LangGraph | 状态、路由、节点流程、原生 SSE 事件 | 不承载业务数据 |
+| Skill / SemanticIndex | 业务约束、canonical member、`ai_context` | 不执行 SQL |
+| Python Runtime | Validator、ExecutorRegistry、EvidencePack、Audit | 不替代 Cube 语义层 |
+| Cube | Semantic Model、查询 API、数据访问 | 不接收未校验的任意查询 |
+| PostgreSQL | 业务事实数据 | 不被 Agent 直接连接 |
 
 ## Local setup
 
@@ -31,46 +42,19 @@ The first runnable vertical slice is a sales query through Cube's REST API. The 
 
 ## 当前架构
 
-![Cube Data Agent 当前架构](docs/assets/cube-data-agent-当前架构.png)
+详细架构图见上方“总体架构”；原始大图和矢量版本仍保留在 `docs/assets/`，方便下载到设计文档。
 
-架构核心链路：
+关键实现只保留三条原则：
 
-```text
-用户问题 → FastAPI/SSE → LangGraph State
-
-SSE 使用 LangGraph 原生 `graph.astream_events(..., version="v2")`：服务端不再手工伪造
-`planning/querying/analyzing/answering` 节点事件，而是直接转发 `on_chain_*`、
-`on_chat_model_*` 等事件。每条 `langgraph` SSE 的 `data` 保留原生事件名、节点名、
-`run_id`、`parent_ids`、metadata 和 data；流末尾追加 `completed`（或 `clarification`）
-作为前端消费结果的稳定终止事件。
-
-当前 P0 结果链路也已配置驱动：`EvidencePack.result_sets` 保留完整聚合结果集；根因分析
-从 Skill recipe 读取 breakdown，并对当前期与上期成员取并集后计算贡献度，执行
-`top_k`、`min_abs_contribution` 和 `cumulative_coverage`。
-
-Skill Runtime 使用 `executor_type` Dispatcher：普通查询使用 `generic_query`，根因分析
-使用 `driver_decomposition`。新增使用已有执行器的 Skill 只需更新 `skills/catalog.yaml`，
-不需要在 LangGraph 主图增加新的 Skill 分支；每个 Skill 同时记录版本号。
-
-P2 已将 Cube `/meta` 中的 `ai_context` 构建为 `SemanticIndex`，成员解析优先使用
-canonical Member ID 和 Cube 别名。LangGraph checkpoint 同时保存 canonical `SemanticFrame`
-（例如 `sales.net_revenue`、`sales.region`），而 `semantic_context` 继续作为兼容投影。
-Skill 的 `SKILL.md` 会进入 Planner/Answerer 上下文，`analysis_patterns.yaml` 会参与默认
-指标、维度和粒度编译。
-
-P3 生产治理已启用：生产环境缺少 `x-role` 会拒绝请求；AuditStore 记录完整 Query Bundle、
-Result Hash、Evidence References 和追加式 Run Event；Validator 会校验时间维度、排序成员
-和 Cube 禁止维度；FastAPI lifespan 复用共享 Cube HTTP Client，根因 Query Bundle 使用有界并发。
-       → 多轮操作与问题理解 → Skill 路由
-       → CubeTools → Cube API → PostgreSQL
-       → Executor Registry → EvidencePack → 中文回答
-```
+- SSE 使用 LangGraph 原生 `graph.astream_events(..., version="v2")`，服务端只转发事件并追加稳定终止事件。
+- Skill 通过 `executor_type` 选择 `generic_query` 或 `driver_decomposition`，新增同类 Skill 不改主图。
+- 任何计划都必须经过 Skill 约束、SemanticIndex 和 Validator，才能由 CubeTools 触达 Cube。
 
 ## LangGraph 流程图
 
 ![LangGraph Data Agent 流程图](docs/assets/cube-data-agent-langgraph-流程图.png)
 
-矢量图：[当前架构 SVG](docs/assets/cube-data-agent-当前架构.svg) · [LangGraph 流程 SVG](docs/assets/cube-data-agent-langgraph-流程图.svg)
+矢量图：[总体架构 SVG](docs/assets/cube-data-agent-readme-overview.svg) · [请求流程 SVG](docs/assets/cube-data-agent-readme-request-flow.svg) · [P0–P3 演进 SVG](docs/assets/cube-data-agent-readme-roadmap.svg)
 
 ## 真实对话示例
 

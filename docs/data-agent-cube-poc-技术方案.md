@@ -281,6 +281,10 @@ version="v2")`。服务端将每个原生 LangGraph 事件以 `event: langgraph`
 P0 结果正确性约束：`EvidencePack.result_sets` 保存每个查询的完整聚合行；根因分析不依赖
 固定的 category/channel 分支，而是读取 Skill recipe 的 breakdown 元数据，使用当前期与
 上期成员并集，并按 `top_k`、`min_abs_contribution`、`cumulative_coverage` 筛选驱动因素。
+
+P1 Skill Runtime：Skill Manifest 通过 `version` 和 `executor_type` 声明执行方式。LangGraph
+只调用 Executor Registry，不再按 Skill 名称维护分支；当前提供 `generic_query` 和
+`driver_decomposition` 两类执行器。新增复用已有执行器的 Skill 不需要修改主图路由。
 | Cube | 业务语义、查询编译、访问策略、缓存 | 对话状态 |
 | Database | 原始数据计算 | 暴露给 Agent |
 

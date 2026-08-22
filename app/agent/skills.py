@@ -14,6 +14,9 @@ class SkillDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
+    version: str = "0.1.0"
+    description: str = ""
+    executor_type: str = "generic_query"
     allowed_views: list[str] = Field(default_factory=list)
     supported_intents: list[str] = Field(default_factory=list)
     default_time_dimension: str | None = None

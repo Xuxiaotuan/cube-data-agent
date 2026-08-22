@@ -27,6 +27,13 @@ def test_root_cause_recipe_builds_query_specs_for_configured_region():
     assert {spec.breakdown_id for spec in region_specs} == {"region"}
 
 
+def test_root_cause_period_queries_force_month_granularity():
+    plan = sales_plan().model_copy(update={"granularity": "day"})
+    specs = build_root_cause_query_specs(plan)
+    baseline = [spec for spec in specs if spec.role == "baseline"]
+    assert all(spec.query.time_dimensions[0].granularity == "month" for spec in baseline)
+
+
 def test_driver_contributions_include_previous_only_members():
     rows = calculate_driver_contributions(
         current_rows=[{"sales.region": "华东", "sales.net_revenue": "110"}],

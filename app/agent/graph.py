@@ -8,17 +8,14 @@ from langgraph.graph import END, START, StateGraph
 
 from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClient
-from app.cube.contracts import AnalysisPlan, AnalysisQuerySpec, BusinessFilter, CubeFilter, CubeQuery, EvidencePack, ResolvedPlan, ResultEvidence
+from app.cube.contracts import AnalysisPlan, AnalysisQuerySpec, BusinessFilter, CubeFilter, CubeQuery, EvidencePack, ResolvedPlan
 from app.cube.query import CubeQueryCompiler, CubeQueryValidator
 from app.cube.tools import CubeTools
-from app.analysis.calculations import decimal, percent_change
-from app.analysis.root_cause import build_root_cause_query_specs, calculate_driver_contributions
+from app.analysis.root_cause import build_root_cause_query_specs
+from app.analysis.executors import ExecutorRegistry
 from app.state import AgentState
 from app.agent.turn_operations import classify_turn_operation
 from app.agent.skills import SkillRegistry
-from app.agent.subgraphs.inventory import build_inventory_subgraph
-from app.agent.subgraphs.root_cause import build_root_cause_subgraph
-from app.agent.subgraphs.sales import build_sales_subgraph
 
 
 PLANNER_SYSTEM = """你是一个受治理的数据分析计划器。只输出符合 schema 的 AnalysisPlan。
@@ -62,9 +59,11 @@ def build_sales_graph(
     checkpointer: Any | None = None,
     answerer: BaseChatModel | None = None,
     skill_registry: SkillRegistry | None = None,
+    executor_registry: ExecutorRegistry | None = None,
 ):
     allowed_views = set(catalog.views) if allowed_views is None else allowed_views
     skill_registry = skill_registry or SkillRegistry.from_directory()
+    executor_registry = executor_registry or ExecutorRegistry.default()
     skill_registry.validate_against_catalog(catalog, allowed_views)
     # DeepSeek's current API supports tool/function calling for structured output;
     # its OpenAI JSON-schema response_format is not enabled for this model.
@@ -72,9 +71,6 @@ def build_sales_graph(
     compiler = CubeQueryCompiler()
     validator = CubeQueryValidator(catalog, allowed_views)
     cube_tools = CubeTools(cube_client, catalog, allowed_views)
-    sales_subgraph = build_sales_subgraph()
-    inventory_subgraph = build_inventory_subgraph()
-    root_cause_subgraph = build_root_cause_subgraph()
 
     def classify_turn(state: AgentState) -> AgentState:
         context = state.get("semantic_context", {})
@@ -175,63 +171,10 @@ def build_sales_graph(
         return {"cube_result": results["main"] if "main" in results else results.get("current", {}), "cube_results": results}
 
     def analyze_results(state: AgentState) -> AgentState:
-        if state["analysis_plan"].intent != "root_cause":
-            rows = state["cube_result"].get("data", [])
-            evidence = {"query": state["cube_query"], "row_count": len(rows), "data": rows}
-            result_sets = [ResultEvidence(
-                query_id="main",
-                purpose=state["analysis_plan"].intent,
-                columns=list(rows[0].keys()) if rows else [],
-                rows=rows,
-                row_count=len(rows),
-            )]
-        else:
-            results = state["cube_results"]
-            current = (results.get("current", {}).get("data") or [{}])[0]
-            previous = (results.get("previous", {}).get("data") or [{}])[0]
-            current_revenue = current.get("sales.net_revenue", "0")
-            previous_revenue = previous.get("sales.net_revenue", "0")
-            total_delta = decimal(current_revenue) - decimal(previous_revenue)
-            rules = state.get("skill_definition", {}).get("rules", [])
-            selection = rules[0].get("driver_selection", {}) if rules else {}
-            drivers = []
-            result_sets = []
-            for spec in state.get("query_specs", state["cube_queries"]):
-                rows = results.get(spec["name"], {}).get("data", [])
-                result_sets.append(ResultEvidence(
-                    query_id=spec["name"],
-                    purpose=spec.get("role", "breakdown"),
-                    columns=list(rows[0].keys()) if rows else [],
-                    rows=rows,
-                    row_count=len(rows),
-                ))
-            breakdown_specs = [spec for spec in state["query_specs"] if spec.get("role") == "breakdown"]
-            for breakdown_id in sorted({spec.get("breakdown_id") for spec in breakdown_specs}):
-                current_spec = next(spec for spec in breakdown_specs if spec.get("breakdown_id") == breakdown_id and spec["period"] == "current")
-                previous_spec = next(spec for spec in breakdown_specs if spec.get("breakdown_id") == breakdown_id and spec["period"] == "previous")
-                member_key = current_spec["breakdown_member"]
-                drivers.extend({
-                    "dimension": breakdown_id,
-                    **driver,
-                } for driver in calculate_driver_contributions(
-                    current_rows=results.get(current_spec["name"], {}).get("data", []),
-                    previous_rows=results.get(previous_spec["name"], {}).get("data", []),
-                    member_key=member_key,
-                    measure_key=current_spec["measure"],
-                    total_delta=total_delta,
-                    driver_selection=selection,
-                ))
-            evidence = {
-                "type": "root_cause",
-                "query": state["cube_queries"],
-                "row_count": sum(len(item.get("data", [])) for item in results.values()),
-                "data": {
-                    "current": current,
-                    "previous": previous,
-                    "net_revenue_change_percent": percent_change(current_revenue, previous_revenue),
-                    "drivers": drivers,
-                },
-            }
+        executor_type = state.get("skill_definition", {}).get("executor_type", "generic_query")
+        execution = executor_registry.execute(executor_type, dict(state))
+        evidence = execution["evidence"]
+        result_sets = execution["result_sets"]
         plan = state["analysis_plan"]
         if plan.date_range:
             time_range = [plan.date_range[0].isoformat(), plan.date_range[1].isoformat()]
@@ -290,9 +233,6 @@ def build_sales_graph(
     builder.add_node("compile_and_validate", compile_and_validate)
     builder.add_node("execute_cube_query", execute_cube_query)
     builder.add_node("analyze_results", analyze_results)
-    builder.add_node("sales_analytics", sales_subgraph)
-    builder.add_node("inventory_analytics", inventory_subgraph)
-    builder.add_node("root_cause_analysis", root_cause_subgraph)
     builder.add_node("compose_answer", compose_answer)
     builder.add_edge(START, "classify_turn")
     builder.add_edge("classify_turn", "understand_question")
@@ -307,18 +247,7 @@ def build_sales_graph(
     builder.add_edge("resolve_members", "compile_and_validate")
     builder.add_edge("compile_and_validate", "execute_cube_query")
     builder.add_edge("execute_cube_query", "analyze_results")
-    builder.add_conditional_edges(
-        "analyze_results",
-        lambda state: state["selected_skill"],
-        {
-            "sales_analytics": "sales_analytics",
-            "inventory_analytics": "inventory_analytics",
-            "root_cause_analysis": "root_cause_analysis",
-        },
-    )
-    builder.add_edge("sales_analytics", "compose_answer")
-    builder.add_edge("inventory_analytics", "compose_answer")
-    builder.add_edge("root_cause_analysis", "compose_answer")
+    builder.add_edge("analyze_results", "compose_answer")
     builder.add_edge("compose_answer", END)
     return builder.compile(checkpointer=checkpointer)
 

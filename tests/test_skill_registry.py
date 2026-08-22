@@ -13,6 +13,8 @@ def test_registry_loads_skill_metadata_and_patterns():
     assert "sales" in skill.allowed_views
     assert "metric_lookup" in skill.supported_intents
     assert "metric_lookup" in skill.patterns
+    assert skill.version == "0.2.0"
+    assert skill.executor_type == "generic_query"
 
 
 def test_registry_selects_inventory_skill_from_plan():

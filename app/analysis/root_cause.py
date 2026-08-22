@@ -42,7 +42,12 @@ def build_root_cause_query_specs(
     specs: list[AnalysisQuerySpec] = []
     compiler = CubeQueryCompiler()
     for label, date_range in (("current", (current_start, current_end)), ("previous", (previous_start, previous_end))):
-        query_plan = plan.model_copy(update={"measures": measures, "dimensions": [], "date_range": date_range})
+        query_plan = plan.model_copy(update={
+            "measures": measures,
+            "dimensions": [],
+            "date_range": date_range,
+            "granularity": "month",
+        })
         specs.append(AnalysisQuerySpec(
             query_id=label,
             role="baseline",
@@ -62,6 +67,7 @@ def build_root_cause_query_specs(
                 "measures": ["sales.net_revenue"],
                 "dimensions": [dimension],
                 "date_range": date_range,
+                "granularity": "month",
             })
             specs.append(AnalysisQuerySpec(
                 query_id=f"{breakdown_id}_{period_name}",

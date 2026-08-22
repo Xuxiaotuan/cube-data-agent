@@ -1,17 +1,26 @@
 skills:
   - name: sales_analytics
+    version: 0.2.0
+    description: 销售指标查询、趋势和拆分分析
+    executor_type: generic_query
     allowed_views: [sales]
     supported_intents: [metric_lookup, trend, breakdown, period_comparison]
     default_time_dimension: sales.order_date
     default_measure: sales.net_revenue
     max_dimensions: 2
   - name: root_cause_analysis
+    version: 0.2.0
+    description: 销售指标期间变化的驱动因素分析
+    executor_type: driver_decomposition
     allowed_views: [sales]
     supported_intents: [root_cause]
     default_time_dimension: sales.order_date
     default_measure: sales.net_revenue
     max_dimensions: 5
   - name: inventory_analytics
+    version: 0.2.0
+    description: 库存指标查询、趋势和拆分分析
+    executor_type: generic_query
     allowed_views: [inventory]
     supported_intents: [metric_lookup, trend, breakdown]
     default_time_dimension: inventory.snapshot_date

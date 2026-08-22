@@ -177,3 +177,32 @@ async def test_root_cause_uses_configured_breakdown_and_previous_only_member():
     assert any(item["name"] == "region_current" for item in result["cube_queries"])
     drivers = result["evidence"]["data"]["drivers"]
     assert any(driver["member"] == "华南" and driver["delta"] == -50 for driver in drivers)
+
+
+@pytest.mark.asyncio
+async def test_custom_generic_skill_runs_without_graph_route_change():
+    base = SkillRegistry.from_directory().get("sales_analytics")
+    registry = SkillRegistry({
+        "regional_breakdown": base.model_copy(update={
+            "name": "regional_breakdown",
+            "version": "0.2.0",
+            "executor_type": "generic_query",
+            "supported_intents": ["breakdown"],
+        }),
+    })
+    plan = AnalysisPlan(
+        intent="breakdown",
+        metric_concept="销售额",
+        dimension_concepts=["区域"],
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    graph = build_sales_graph(
+        llm=FakeChatModel(),
+        cube_client=BreakdownCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+        skill_registry=registry,
+    )
+    result = await graph.ainvoke({"question": "按区域拆分"})
+    assert result["selected_skill"] == "regional_breakdown"
+    assert result["evidence_pack"].row_count == 4

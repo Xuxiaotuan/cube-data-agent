@@ -47,6 +47,10 @@ SSE 使用 LangGraph 原生 `graph.astream_events(..., version="v2")`：服务�
 当前 P0 结果链路也已配置驱动：`EvidencePack.result_sets` 保留完整聚合结果集；根因分析
 从 Skill recipe 读取 breakdown，并对当前期与上期成员取并集后计算贡献度，执行
 `top_k`、`min_abs_contribution` 和 `cumulative_coverage`。
+
+Skill Runtime 使用 `executor_type` Dispatcher：普通查询使用 `generic_query`，根因分析
+使用 `driver_decomposition`。新增使用已有执行器的 Skill 只需更新 `skills/catalog.yaml`，
+不需要在 LangGraph 主图增加新的 Skill 分支；每个 Skill 同时记录版本号。
        → 多轮操作与问题理解 → Skill 路由
        → CubeTools → Cube API → PostgreSQL
        → Skill 子图 → EvidencePack → 中文回答

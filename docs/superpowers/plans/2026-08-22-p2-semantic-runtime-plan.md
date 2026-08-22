@@ -62,4 +62,4 @@
 - [x] Run full tests, Ruff, diff check, and Cube smoke.
 - [x] Run real sales, inventory, follow-up, and root-cause requests.
 - [x] Scan staged changes for secrets.
-- [ ] Commit and push only P2 files.
+- [x] Commit and push only P2 files.

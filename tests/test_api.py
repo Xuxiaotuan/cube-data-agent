@@ -1,4 +1,4 @@
-from app.api import _event_output, _native_sse_payload, sse
+from app.api import _event_output, _native_sse_payload, _text_delta_for_event, sse
 
 
 def test_sse_event_is_valid_and_keeps_chinese_text():
@@ -29,3 +29,12 @@ def test_native_langgraph_event_is_transported_without_manual_node_mapping():
     assert payload["name"] == "understand_question"
     assert payload["metadata"]["langgraph_node"] == "understand_question"
     assert _event_output({"data": {"output": {"answer": "ok"}}}) == {"answer": "ok"}
+
+
+def test_custom_text_event_is_converted_to_text_delta():
+    assert _text_delta_for_event({
+        "event": "on_custom_event",
+        "name": "text_delta",
+        "data": {"text": "片段"},
+    }) == "片段"
+    assert _text_delta_for_event({"event": "on_chain_end", "name": "text_delta", "data": {"text": "x"}}) is None

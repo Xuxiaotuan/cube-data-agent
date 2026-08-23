@@ -58,6 +58,14 @@ def _event_output(event: dict[str, Any]) -> dict[str, Any] | None:
     return output if isinstance(output, dict) else None
 
 
+def _text_delta_for_event(event: dict[str, Any]) -> str | None:
+    if event.get("event") != "on_custom_event" or event.get("name") != "text_delta":
+        return None
+    data = event.get("data")
+    text = data.get("text") if isinstance(data, dict) else None
+    return text if isinstance(text, str) and text else None
+
+
 def _status_for_event(event: dict[str, Any]) -> str | None:
     if event.get("event") != "on_chain_start":
         return None
@@ -156,6 +164,7 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
             emitted_evidence: set[str] = set()
             emitted_visualizations: set[str] = set()
             emitted_trace: set[str] = set()
+            streamed_text = False
             async for native_event in graph.astream_events(
                 {
                     "question": body.question,
@@ -166,6 +175,10 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
             ):
                 # The SSE stream is a direct transport of native LangGraph events.
                 yield sse("langgraph", _native_sse_payload(native_event, run_id=run_id, thread_id=thread_id))
+                text_delta = _text_delta_for_event(native_event)
+                if text_delta:
+                    streamed_text = True
+                    yield sse("text_delta", {"run_id": run_id, "thread_id": thread_id, "text": text_delta})
                 status = _status_for_event(native_event)
                 if status:
                     yield sse("status", {"run_id": run_id, "thread_id": thread_id, "message": status})
@@ -230,7 +243,7 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 if visualization_id in emitted_visualizations:
                     continue
                 yield sse("visualization", {"run_id": run_id, "thread_id": thread_id, "visualization": visualization.model_dump()})
-            if answer_card.text:
+            if answer_card.text and not streamed_text:
                 yield sse("text_delta", {"run_id": run_id, "thread_id": thread_id, "text": answer_card.text})
             evidence = final_state.get("evidence", {})
             capabilities_used = final_state.get("capabilities_used", [])

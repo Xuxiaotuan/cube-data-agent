@@ -94,6 +94,8 @@ AI 结论 + Markdown
 折叠的执行轨迹
 ```
 
+回答文本也是真正的 Token 流式输出：后端通过 LangGraph custom event 转发模型片段，API 转成 SSE `text_delta`，网页收到片段后立即追加显示。路由、结构化计划和查询结果仍按完整对象传输，不把半成品 JSON 展示给用户。
+
 ## 普通对话不会调用 Cube
 
 ```text
@@ -175,7 +177,8 @@ uvicorn app.api:app --reload
 5. [cube/model/sales.yml](cube/model/sales.yml)：Cube 如何描述指标、维度和 `ai_context`。
 6. [app/agent/graph.py](app/agent/graph.py)：数据问题如何经过 LangGraph 子图。
 7. [app/presentation.py](app/presentation.py)：EvidencePack 如何变成网页结果。
-8. [app/static/app.js](app/static/app.js)：前端如何消费流式事件。
+8. [app/streaming.py](app/streaming.py)：模型 Token 如何转换为 LangGraph custom event。
+9. [app/static/app.js](app/static/app.js)：前端如何消费流式事件。
 
 ## 当前边界
 

@@ -49,9 +49,9 @@ class CapturingAnswerer:
     def __init__(self):
         self.messages = []
 
-    def invoke(self, messages):
+    async def astream(self, messages):
         self.messages = messages
-        return AIMessage(content="captured")
+        yield AIMessage(content="captured")
 
 
 def sales_catalog():
@@ -189,6 +189,30 @@ async def test_breakdown_answer_evidence_keeps_all_rows():
     assert len(result["evidence_pack"].result_sets) == 1
     assert len(result["evidence_pack"].result_sets[0].rows) == 4
     assert "华南" in str(answerer.messages)
+
+
+@pytest.mark.asyncio
+async def test_answer_stream_emits_text_delta_custom_event():
+    plan = AnalysisPlan(
+        intent="breakdown",
+        metric_concept="销售额",
+        dimension_concepts=["区域"],
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    graph = build_cube_data_graph(
+        llm=FakeChatModel(),
+        cube_client=BreakdownCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+        answerer=CapturingAnswerer(),
+    )
+
+    events = []
+    async for event in graph.astream_events({"question": "按区域拆分7月销售额"}, version="v2"):
+        if event.get("event") == "on_custom_event" and event.get("name") == "text_delta":
+            events.append(event["data"]["text"])
+
+    assert events == ["captured"]
 
 
 @pytest.mark.asyncio

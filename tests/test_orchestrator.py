@@ -77,18 +77,44 @@ async def test_cube_question_enters_existing_cube_graph():
 
 @pytest.mark.asyncio
 async def test_general_chat_runner_does_not_require_cube_context():
-    class FakeResponse:
-        content = "这是通用回答"
-
     class FakeLlm:
-        async def ainvoke(self, messages):
+        async def astream(self, messages):
             assert "Cube" not in messages[0][1]
-            return FakeResponse()
+            class Chunk:
+                content = "这是通用回答"
+            yield Chunk()
 
     result = await build_general_chat_runner(FakeLlm())(
         SkillExecutionContext(state={"question": "你好"}, config={}, capabilities={})
     )
     assert result == {"answer": "这是通用回答", "selected_skill": "general_chat"}
+
+
+@pytest.mark.asyncio
+async def test_general_chat_runner_emits_answer_chunks(monkeypatch):
+    events: list[str] = []
+
+    async def dispatch(name, data, *, config=None):
+        assert name == "text_delta"
+        events.append(data["text"])
+
+    monkeypatch.setattr("app.streaming.adispatch_custom_event", dispatch)
+
+    class FakeChunk:
+        def __init__(self, content):
+            self.content = content
+
+    class StreamingLlm:
+        async def astream(self, messages):
+            for content in ("这是", "流式", "回答"):
+                yield FakeChunk(content)
+
+    result = await build_general_chat_runner(StreamingLlm())(
+        SkillExecutionContext(state={"question": "你好"}, config={}, capabilities={})
+    )
+
+    assert result["answer"] == "这是流式回答"
+    assert events == ["这是", "流式", "回答"]
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ from datetime import date
 from typing import Any, Callable
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app.cube.catalog import SemanticCatalog
@@ -17,6 +18,7 @@ from app.analysis.executors import ExecutorRegistry
 from app.state import AgentState
 from app.agent.turn_operations import classify_turn_operation
 from app.agent.skills import SkillRegistry
+from app.streaming import stream_llm_text
 
 
 PLANNER_SYSTEM = """你是一个受治理的数据分析计划器。只输出符合 schema 的 AnalysisPlan。
@@ -259,15 +261,15 @@ def build_cube_data_graph(
         )
         return {"evidence": evidence, "evidence_pack": evidence_pack}
 
-    def compose_answer(state: AgentState) -> AgentState:
+    async def compose_answer(state: AgentState, config: RunnableConfig) -> AgentState:
         data = state["evidence"]["data"]
         if answerer:
             evidence_pack = state["evidence_pack"].model_dump()
-            response = answerer.invoke([
+            messages = [
                 ("system", "你是业务数据分析助手。只能依据给定 evidence 回答，不得编造数据。用中文简洁说明结果、口径和时间范围。\nSkill Instructions：" + state.get("skill_definition", {}).get("instructions", "")),
                 ("human", f"问题：{state['question']}\nEvidencePack：{evidence_pack}"),
-            ])
-            answer = response.content if isinstance(response.content, str) else str(response.content)
+            ]
+            answer = await stream_llm_text(answerer, messages, config=config)
         elif not data:
             answer = "查询成功，但当前时间范围没有数据。"
         else:

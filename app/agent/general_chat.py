@@ -5,6 +5,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 
 from app.agent.capabilities import SkillExecutionContext
+from app.streaming import stream_llm_text
 
 
 GENERAL_CHAT_SYSTEM = "你是团队通用对话助手。回答一般问题，不调用业务数据工具；如果用户需要数据分析，请说明需要进入数据分析 Skill。"
@@ -13,11 +14,11 @@ GENERAL_CHAT_SYSTEM = "你是团队通用对话助手。回答一般问题，不
 def build_general_chat_runner(llm: BaseChatModel):
     async def run(context: SkillExecutionContext) -> dict[str, Any]:
         state = context.state
-        response = await llm.ainvoke([
+        messages = [
             ("system", GENERAL_CHAT_SYSTEM),
             ("human", state["question"]),
-        ])
-        content = response.content if isinstance(response.content, str) else str(response.content)
+        ]
+        content = await stream_llm_text(llm, messages, config=context.config)
         return {"answer": content, "selected_skill": "general_chat"}
 
     return run

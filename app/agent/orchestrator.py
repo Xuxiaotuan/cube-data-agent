@@ -80,7 +80,6 @@ def build_team_orchestrator(
         conversation_context = {
             **prior_context,
             "last_question": state["question"],
-            "last_answer": result.get("answer", ""),
             "last_skill": skill_name,
             "semantic_context": semantic_context,
             "pending_clarification": bool(result.get("needs_clarification")),

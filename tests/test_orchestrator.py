@@ -110,4 +110,5 @@ async def test_orchestrator_keeps_compact_context_for_follow_up_turns():
     result = await graph.ainvoke({"question": "查询7月数据"})
 
     assert result["conversation_context"]["last_question"] == "查询7月数据"
+    assert "last_answer" not in result["conversation_context"]
     assert result["conversation_context"]["semantic_context"] == {"date_range": ["2026-07-01", "2026-07-31"]}

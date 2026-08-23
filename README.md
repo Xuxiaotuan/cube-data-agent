@@ -42,9 +42,7 @@ The first runnable vertical slice is a sales query through Cube's REST API. The 
 
 启动 API 后打开 [http://localhost:8000/](http://localhost:8000/) 即可使用本地对话网页。网页通过 POST SSE 接收原生 LangGraph 事件和业务展示事件，按顺序渲染 Skill 路由、语义理解、查询计划、数据结果和最终回答；回答同时支持 Markdown，并在同一个分析结果块中切换图表或原始表格，以及点击查看 Query、过滤条件和原始结果来源。
 
-### 真实网页示例
-
-下面截图均来自本地真实请求。数据问答截图展开了执行轨迹，普通对话截图展示了不经过 Cube 的通用回答：
+### 真实对话示例
 
 ![数据问答与执行轨迹](docs/assets/readme-data-trace-example.png)
 
@@ -52,7 +50,7 @@ The first runnable vertical slice is a sales query through Cube's REST API. The 
 
 ### 多轮上下文与限制
 
-每个 `thread_id` 对应一条 LangGraph 对话线程。顶层 Team Orchestrator 和 Cube Data 子图都使用同一个 SQLite Checkpoint，因此后续问题可以继承上一轮的 Skill、已确认语义、时间范围和待补充状态。系统保存的是结构化的紧凑上下文（上一轮问题/答案、Skill、`semantic_context` 和澄清状态），不是把整段历史无限拼进提示词；发送新问题时必须继续使用同一个 `thread_id`。
+每个 `thread_id` 对应一条 LangGraph 对话线程。顶层 Team Orchestrator 和 Cube Data 子图都使用同一个 SQLite Checkpoint，因此后续问题可以继承上一轮的 Skill、已确认语义、时间范围和待补充状态。系统保存的是结构化的紧凑上下文（上一轮问题、Skill、`semantic_context` 和澄清状态），不会把完整回答写回记忆，也不是把整段历史无限拼进提示词；发送新问题时必须继续使用同一个 `thread_id`。
 
 当前限制如下：
 

@@ -2,13 +2,12 @@
 
 Python + LangGraph + DeepSeek Flash + Cube + PostgreSQL。
 
-这是一个“LangGraph 统一编排团队 Skill”的 Data Agent POC。Cube 只作为 `cube_data` Skill 的数据入口。先看三张图，再看下面的启动命令和真实对话：
+这是一个以 LangGraph 为统一编排核心、以 Team Skill 为扩展边界的 Data Agent POC。`cube_data` Skill 使用 Cube 语义层和查询能力；其他团队 Skill 可以独立运行或调用自己的工具。先看下面两张当前架构图，再看启动命令和真实对话：
 
 ![总体架构](docs/assets/cube-data-agent-readme-overview.png)
 
 ![一次请求的 LangGraph 流程](docs/assets/cube-data-agent-readme-request-flow.png)
 
-![P0–P3 演进与边界分工](docs/assets/cube-data-agent-readme-roadmap.png)
 
 | 组件 | 只负责什么 | 不负责什么 |
 |---|---|---|
@@ -87,13 +86,13 @@ Team Skill Router → cube_data → SemanticIndex / ai_context → Query Validat
 
 当前边界：EvidencePack 支持 Query、Result 和确定性计算结果的基础回放，不等同于逐句 Claim/Decision Provenance；原生 LangGraph SSE 是 POC 阶段的实验性对外协议；`x-role` / `x-region` 仅用于开发和演示护栏，不是正式身份认证；Skill Runtime 当前支持已有业务域和已有 Executor 的配置扩展，不定位为通用插件平台。
 
-团队 Skill 设计与接入计划见：[Team Skill Orchestrator 设计](docs/team-skill-orchestrator-design.md) · [实施计划](docs/superpowers/plans/2026-08-23-team-skill-orchestrator-plan.md)。
+团队 Skill 的设计说明见：[Team Skill Orchestrator 设计](docs/team-skill-orchestrator-design.md)。
 
 ## LangGraph 流程图
 
 ![LangGraph Data Agent 流程图](docs/assets/cube-data-agent-langgraph-流程图.png)
 
-矢量图：[总体架构 SVG](docs/assets/cube-data-agent-readme-overview.svg) · [请求流程 SVG](docs/assets/cube-data-agent-readme-request-flow.svg) · [P0–P3 演进 SVG](docs/assets/cube-data-agent-readme-roadmap.svg)
+矢量图：[总体架构 SVG](docs/assets/cube-data-agent-readme-overview.svg) · [请求流程 SVG](docs/assets/cube-data-agent-readme-request-flow.svg)
 
 ## 真实对话示例
 

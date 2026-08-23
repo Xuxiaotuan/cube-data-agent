@@ -43,6 +43,25 @@ def test_answer_card_for_general_chat_has_no_data_artifacts():
     assert card.trace[1].summary == "根据通用对话上下文生成回答"
 
 
+def test_answer_card_clears_stale_cube_artifacts_for_general_chat():
+    card = AnswerCard.from_state({
+        "answer": "这是普通回答",
+        "question": "帮我写一封邮件",
+        "route_type": "skill",
+        "team_skill": "general_chat",
+        "evidence": {"query": {"measures": ["sales.net_revenue"]}},
+        "cube_queries": [{"name": "old_query", "query": {"measures": ["sales.net_revenue"]}}],
+        "evidence_pack": {"result_sets": [{"query_id": "old_query", "rows": [{"value": "10"}]}]},
+        "analysis_plan": {"intent": "breakdown", "metric_concept": "sales.net_revenue"},
+    })
+
+    assert card.text == "这是普通回答"
+    assert card.visualizations == []
+    assert card.tables == []
+    assert card.evidence == []
+    assert [step.id for step in card.trace] == ["route", "answer"]
+
+
 def test_answer_card_exposes_structured_rows_for_table_rendering():
     card = AnswerCard.from_state({
         "answer": "结果如下",

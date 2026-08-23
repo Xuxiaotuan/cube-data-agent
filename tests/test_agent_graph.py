@@ -60,12 +60,12 @@ def sales_catalog():
             "name": "sales",
             "type": "view",
             "measures": [
-                {"name": "sales.net_revenue", "type": "number"},
+                {"name": "sales.net_revenue", "type": "number", "meta": {"ai_context": {"aliases": ["销售额"]}}},
                 {"name": "sales.order_count", "type": "number"},
             ],
             "dimensions": [
-                {"name": "sales.order_date", "type": "time"},
-                {"name": "sales.region", "type": "string"},
+                {"name": "sales.order_date", "type": "time", "meta": {"ai_context": {"aliases": ["日期"]}}},
+                {"name": "sales.region", "type": "string", "meta": {"ai_context": {"aliases": ["区域", "地区"]}}},
             ],
         }],
     })
@@ -113,7 +113,7 @@ async def test_graph_persists_semantic_context_by_thread():
 
 
 @pytest.mark.asyncio
-async def test_graph_applies_region_replacement_to_follow_up():
+async def test_graph_does_not_guess_unknown_follow_up_member_values():
     plan = AnalysisPlan(
         intent="metric_lookup",
         metric_concept="销售额",
@@ -127,9 +127,7 @@ async def test_graph_applies_region_replacement_to_follow_up():
     )
     await graph.ainvoke({"question": "7月销售额是多少？"})
     result = await graph.ainvoke({"question": "换成华东看看"})
-    assert result["turn_operation"].kind == "replace_filter"
-    assert len(result["cube_query"]["filters"]) == 1
-    assert result["cube_query"]["filters"][0]["values"] == ["华东"]
+    assert result["turn_operation"].kind == "new_query"
     assert result["evidence_pack"].row_count == 1
 
 

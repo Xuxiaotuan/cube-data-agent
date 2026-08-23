@@ -20,7 +20,7 @@ from app.agent.skills import SkillRegistry
 
 
 PLANNER_SYSTEM = """你是一个受治理的数据分析计划器。只输出符合 schema 的 AnalysisPlan。
-不要生成 SQL、表名、Cube Query 或任何底层字段。销售问题默认使用净销售额；库存问题默认使用可用库存。
+不要生成 SQL、表名、Cube Query 或任何底层字段。
 如果用户没有明确时间范围，根据对话上下文补全；无法补全时仍使用上下文中的已确认时间。
 """
 
@@ -76,7 +76,12 @@ def build_cube_data_graph(
 
     def classify_turn(state: AgentState) -> AgentState:
         frame = state.get("semantic_frame")
-        context = frame.model_dump(mode="json") if frame else state.get("semantic_context", {})
+        context = dict(state.get("semantic_context", {}))
+        if frame:
+            context.update(frame.model_dump(mode="json"))
+        view = context.get("view")
+        if view:
+            context["dimension_aliases"] = catalog.dimension_aliases(view)
         operation = classify_turn_operation(state["question"], context)
         return {
             "turn_operation": operation,
@@ -268,6 +273,16 @@ def build_cube_data_graph(
         else:
             answer = f"查询完成，共返回 {len(data)} 行。结果：{data}"
         plan = state["analysis_plan"]
+        member_values: dict[str, list[str]] = {}
+        for row in data:
+            if not isinstance(row, dict):
+                continue
+            for key, value in row.items():
+                if "." not in key or not isinstance(value, (str, int, float)):
+                    continue
+                member_values.setdefault(key, [])
+                if str(value) not in member_values[key]:
+                    member_values[key].append(str(value))
         return {
             "answer": answer,
             "semantic_context": {
@@ -276,6 +291,7 @@ def build_cube_data_graph(
                 "dimension_concepts": plan.dimension_concepts,
                 "date_range": [plan.date_range[0].isoformat(), plan.date_range[1].isoformat()],
                 "filters": [item.model_dump() for item in plan.filters],
+                "member_values": member_values,
             },
         }
 

@@ -64,6 +64,9 @@ class SkillRegistry:
         except KeyError as exc:
             raise ValueError(f"unknown skill: {name}") from exc
 
+    def allowed_views(self) -> set[str]:
+        return {view for skill in self.skills.values() for view in skill.allowed_views}
+
     def pattern_for(self, skill_name: str, intent: str) -> dict[str, Any]:
         return self.get(skill_name).patterns.get(intent, {})
 

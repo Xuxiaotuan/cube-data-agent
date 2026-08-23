@@ -14,9 +14,9 @@ def catalog():
             "type": "view",
             "measures": [{"name": "sales.net_revenue", "type": "number"}],
             "dimensions": [
-                {"name": "sales.order_date", "type": "time"},
-                {"name": "sales.region", "type": "string"},
-                {"name": "sales.product_category", "type": "string"},
+                {"name": "sales.order_date", "type": "time", "meta": {"ai_context": {"aliases": ["订单日期"]}}},
+                {"name": "sales.region", "type": "string", "meta": {"ai_context": {"aliases": ["地区"]}}},
+                {"name": "sales.product_category", "type": "string", "meta": {"ai_context": {"aliases": ["商品类目"]}}},
             ],
         }],
     })
@@ -41,8 +41,8 @@ def test_catalog_resolves_di_qu_to_region():
 def test_catalog_resolves_inventory_snapshot_synonym():
     inventory = SemanticCatalog.from_meta({"cubes": [{
         "name": "inventory", "type": "view",
-        "measures": [{"name": "inventory.stock_available"}],
-        "dimensions": [{"name": "inventory.snapshot_date"}],
+        "measures": [{"name": "inventory.stock_available", "meta": {"ai_context": {"aliases": ["可用库存"]}}}],
+        "dimensions": [{"name": "inventory.snapshot_date", "meta": {"ai_context": {"aliases": ["快照日期"]}}}],
     }]})
     assert inventory.resolve_concept("inventory", "快照日期", "dimension") == "inventory.snapshot_date"
 
@@ -67,6 +67,19 @@ def test_catalog_resolves_member_alias_from_cube_ai_context():
         }],
     })
     assert semantic.resolve_concept("sales", "毛利额", "measure") == "sales.net_revenue"
+
+
+def test_catalog_does_not_use_python_business_alias_fallback():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "sales",
+            "type": "view",
+            "measures": [{"name": "sales.net_revenue"}],
+            "dimensions": [],
+        }],
+    })
+    with pytest.raises(KeyError, match="unknown measure member"):
+        semantic.resolve_concept("sales", "销售额", "measure")
 
 
 def test_catalog_keeps_aliases_for_multiple_members_in_one_view():

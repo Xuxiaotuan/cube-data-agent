@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-import re
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -9,6 +8,7 @@ from langchain_core.runnables import RunnableConfig
 
 from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
 from app.agent.router import RouteDecision
+from app.agent.turn_operations import classify_turn_operation
 from app.agent.team_skills import TeamSkillRegistry
 from app.state import AgentState
 
@@ -32,10 +32,11 @@ def build_team_orchestrator(
             context["semantic_context"] = state["semantic_context"]
         if state.get("needs_clarification"):
             context["pending_clarification"] = True
+        follow_up_operation = classify_turn_operation(state["question"], context)
         follow_up_answer = bool(
             context.get("pending_clarification")
             and context.get("last_skill")
-            and re.search(r"\d{4}年\d{1,2}月|最近\d+个?月", state["question"])
+            and follow_up_operation.kind == "replace_time"
         )
         if follow_up_answer:
             decision = RouteDecision(

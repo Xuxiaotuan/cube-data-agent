@@ -38,7 +38,7 @@ class AnalysisPlan(BaseModel):
 class TurnOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["new_query", "replace_filter", "extend_filter", "drilldown", "reset", "clarify"]
+    kind: Literal["new_query", "replace_time", "replace_filter", "extend_filter", "drilldown", "reset", "clarify"]
     field: str | None = None
     values: list[str] = Field(default_factory=list)
     intent: str | None = None
@@ -150,7 +150,7 @@ class SemanticFrame(BaseModel):
 class TurnPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["new_query", "replace_filter", "extend_filter", "drilldown", "reset", "clarify"]
+    kind: Literal["new_query", "replace_time", "replace_filter", "extend_filter", "drilldown", "reset", "clarify"]
     member: str | None = None
     values: list[str] = Field(default_factory=list)
 

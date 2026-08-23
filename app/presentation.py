@@ -102,6 +102,10 @@ class AnswerCard(BaseModel):
 
     @classmethod
     def from_state(cls, state: dict[str, Any]) -> "AnswerCard":
+        state = dict(state)
+        if state.get("team_skill") == "general_chat" or state.get("selected_skill") == "general_chat":
+            for key in ("evidence_pack", "evidence", "cube_queries", "cube_query", "cube_results", "analysis_plan", "semantic_frame"):
+                state.pop(key, None)
         pack = state.get("evidence_pack")
         payload = pack.model_dump() if hasattr(pack, "model_dump") else (pack or {})
         evidence = state.get("evidence", {})

@@ -18,6 +18,11 @@ def test_registry_loads_skill_metadata_and_patterns():
     assert "不直接查询" in skill.instructions
 
 
+def test_registry_exposes_allowed_views_from_skill_configuration():
+    registry = SkillRegistry.from_directory(Path("skills"))
+    assert registry.allowed_views() == {"inventory", "sales"}
+
+
 def test_registry_selects_inventory_skill_from_plan():
     registry = SkillRegistry.from_directory(Path("skills"))
     plan = AnalysisPlan(subject="inventory", intent="metric_lookup", metric_concept="可用库存")

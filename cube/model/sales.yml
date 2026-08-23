@@ -51,22 +51,37 @@ cubes:
         sql: "{CUBE}.order_date"
         type: time
         description: 订单日期
+        meta:
+          ai_context:
+            use_when: [日期, 订单日期, 销售日期]
       - name: region
         sql: "{CUBE}.region"
         type: string
         description: 销售所属区域
+        meta:
+          ai_context:
+            use_when: [区域, 地区]
       - name: channel
         sql: "{CUBE}.channel"
         type: string
         description: 订单来源渠道
+        meta:
+          ai_context:
+            use_when: [渠道]
       - name: product_category
         sql: "{CUBE}.product_category"
         type: string
         description: 商品一级类目
+        meta:
+          ai_context:
+            use_when: [类目, 商品类目, 产品类别]
       - name: product_name
         sql: "{CUBE}.product_name"
         type: string
         description: 商品名称
+        meta:
+          ai_context:
+            use_when: [商品]
 
 views:
   - name: sales

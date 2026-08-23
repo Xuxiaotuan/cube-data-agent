@@ -57,6 +57,7 @@ The first runnable vertical slice is a sales query through Cube's REST API. The 
 - 单次请求的问题长度最多 2000 个字符（`MessageRequest.question`）；
 - 应用层没有额外配置固定的“总轮数”或“总 Token”上限；
 - 路由器只接收紧凑上下文，Cube Planner 接收当前语义上下文和当前问题；
+- 时间追问先转换为结构化 `replace_time` 操作，再由 Planner 解析为具体日期范围；
 - 最终 Token 上限由 `.env` 中配置的 DeepSeek 模型及其服务端上下文窗口决定，仓库没有自行声明或覆盖模型上下文窗口；
 - 如需清空当前记忆，可发送“重置 / 重新开始 / 清空上下文”，或更换 `thread_id`。
 
@@ -76,7 +77,7 @@ LangGraph 先判断用户问题应该交给哪个团队 Skill，再加载该 Ski
 
 ### Cube `ai_context`
 
-Cube View 和 Member 的 `meta.ai_context` 是 Cube Data Skill 的业务语义上下文，用于别名解析、指标口径说明和查询策略提示；它不会决定所有请求是否使用 Cube。
+Cube View 和 Member 的 `meta.ai_context` 是 Cube Data Skill 的业务语义上下文，用于别名解析、指标口径说明和查询策略提示；当前查询语义不再依赖 Python 内置业务别名。它不会决定所有请求是否使用 Cube。
 
 ```yaml
 ai_context:

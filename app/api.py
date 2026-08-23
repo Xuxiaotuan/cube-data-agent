@@ -17,10 +17,11 @@ from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
 from app.agent.general_chat import build_general_chat_runner
 from app.agent.orchestrator import build_team_orchestrator
 from app.agent.router import SkillRouter
+from app.agent.skills import SkillRegistry
 from app.agent.team_skills import TeamSkillRegistry
 from app.audit import AuditStore
 from app.auth import Principal, principal_from_request
-from app.config import get_settings
+from app.config import MAX_QUESTION_LENGTH, get_settings
 from app.cube.capability import CubeCapability
 from app.cube.client import CubeClient, CubeClientError
 from app.llm import build_chat_model
@@ -29,7 +30,7 @@ from app.state import async_sqlite_checkpointer
 
 
 class MessageRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=2000)
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
 
 
 def sse(event: str, data: dict) -> str:
@@ -80,13 +81,14 @@ async def lifespan(app: FastAPI):
         cube_client = CubeClient(settings, http_client=http_client)
         chat_model = build_chat_model(settings)
         async with async_sqlite_checkpointer("data/checkpoints.sqlite") as checkpointer:
+            skill_registry = SkillRegistry.from_directory()
             cube_capability = CubeCapability(
                 settings=settings,
                 client=cube_client,
                 llm=chat_model,
                 checkpointer=checkpointer,
                 answerer=chat_model,
-                allowed_views={"sales", "inventory"},
+                allowed_views=skill_registry.allowed_views(),
             )
             team_registry = TeamSkillRegistry.from_file()
             team_router = SkillRouter.from_llm(chat_model)
@@ -133,6 +135,11 @@ async def healthz(request: Request):
         "cube_initialized": capability.catalog is not None,
         "views": sorted(capability.catalog.views) if capability.catalog else [],
     }
+
+
+@app.get("/config", include_in_schema=False)
+async def public_config():
+    return {"max_question_length": MAX_QUESTION_LENGTH}
 
 
 @app.post("/threads/{thread_id}/messages")

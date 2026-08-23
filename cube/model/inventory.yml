@@ -33,18 +33,30 @@ cubes:
         sql: "{CUBE}.snapshot_date"
         type: time
         description: 库存快照日期
+        meta:
+          ai_context:
+            use_when: [库存日期, 快照日期, 库存快照日期, 日期]
       - name: region
         sql: "{CUBE}.region"
         type: string
         description: 区域
+        meta:
+          ai_context:
+            use_when: [区域, 地区]
       - name: product_category
         sql: "{CUBE}.product_category"
         type: string
         description: 商品类目
+        meta:
+          ai_context:
+            use_when: [类目, 商品类目, 产品类别]
       - name: product_name
         sql: "{CUBE}.product_name"
         type: string
         description: 商品名称
+        meta:
+          ai_context:
+            use_when: [商品]
 
 views:
   - name: inventory

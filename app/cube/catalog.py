@@ -128,6 +128,17 @@ class SemanticCatalog:
     def member(self, view: str, member: str) -> Member | None:
         return self.views.get(view, {}).get(member)
 
+    def dimension_aliases(self, view: str) -> dict[str, list[str]]:
+        members = self.views.get(view, {})
+        return {
+            member.name.rsplit(".", 1)[-1]: [
+                member.name.rsplit(".", 1)[-1],
+                *SemanticIndex._context_values(member.meta),
+            ]
+            for member in members.values()
+            if member.kind == "dimension"
+        }
+
     def build_prompt_context(self, allowed_views: set[str] | None = None) -> str:
         selected = allowed_views or set(self.views)
         payload: dict[str, Any] = {"model_version": self.model_version, "views": {}}
@@ -149,47 +160,14 @@ class SemanticCatalog:
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     def resolve_concept(self, view: str, concept: str, kind: str) -> str:
-        """Resolve an exact member, Cube ai_context alias, or compatibility synonym."""
+        """Resolve an exact member or Cube ai_context alias."""
         candidate = concept if "." in concept else f"{view}.{concept}"
         if self.has_member(view, candidate, kind):
             return candidate
         indexed = self.semantic_index.resolve(view, concept, kind)
         if indexed:
             return indexed
-        synonyms = {
-            "销售额": "net_revenue",
-            "收入": "net_revenue",
-            "净销售额": "net_revenue",
-            "订单量": "order_count",
-            "订单数": "order_count",
-            "客单价": "average_order_value",
-            "区域": "region",
-            "地区": "region",
-            "渠道": "channel",
-            "类目": "product_category",
-            "商品类目": "product_category",
-            "产品类别": "product_category",
-            "商品": "product_name",
-            "日期": "order_date",
-            "订单日期": "order_date",
-            "销售日期": "order_date",
-            "库存": "stock_available",
-            "可用库存": "stock_available",
-            "库存量": "stock_on_hand",
-            "预留库存": "stock_reserved",
-            "库存日期": "snapshot_date",
-            "快照日期": "snapshot_date",
-            "库存快照日期": "snapshot_date",
-            "可售库存": "stock_available",
-        }
-        if concept == "日期":
-            canonical = "order_date" if view == "sales" else "snapshot_date"
-        else:
-            canonical = synonyms.get(concept, concept)
-        candidate = concept if "." in concept else f"{view}.{canonical}"
-        if not self.has_member(view, candidate, kind):
-            raise KeyError(f"unknown {kind} member: {concept}")
-        return candidate
+        raise KeyError(f"unknown {kind} member: {concept}")
 
 
 class MetaCatalogCache:

@@ -5,7 +5,7 @@ const drawer = document.querySelector("#source-drawer");
 const backdrop = document.querySelector("#drawer-backdrop");
 const sourceContent = document.querySelector("#source-content");
 const questionCounter = document.querySelector("#question-counter");
-const maxQuestionLength = 2000;
+let maxQuestionLength = 2000;
 const closeDrawer = () => { drawer.classList.remove("open"); drawer.setAttribute("aria-hidden", "true"); backdrop.hidden = true; };
 document.querySelector("#close-drawer").addEventListener("click", closeDrawer);
 backdrop.addEventListener("click", closeDrawer);
@@ -24,6 +24,13 @@ function updateQuestionCounter() {
 
 question.addEventListener("input", updateQuestionCounter);
 updateQuestionCounter();
+fetch("/config").then((response) => response.json()).then((config) => {
+  if (Number.isInteger(config.max_question_length) && config.max_question_length > 0) {
+    maxQuestionLength = config.max_question_length;
+    question.maxLength = maxQuestionLength;
+    updateQuestionCounter();
+  }
+}).catch(() => {});
 
 function addMessage(text, kind = "assistant") {
   const article = document.createElement("article");

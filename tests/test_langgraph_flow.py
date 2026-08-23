@@ -9,22 +9,42 @@ from app.agent.subgraphs.sales import build_sales_subgraph
 
 
 def test_classify_replace_filter_operation():
-    operation = classify_turn_operation("换成华东看看", {"view": "sales"})
+    operation = classify_turn_operation("换成华东看看", {"view": "sales", "member_values": {"sales.region": ["华东"]}})
     assert operation.kind == "replace_filter"
     assert operation.field == "region"
     assert operation.values == ["华东"]
 
 
 def test_classify_extend_dimension_operation():
-    operation = classify_turn_operation("再按渠道拆分", {"view": "sales"})
+    operation = classify_turn_operation("再按渠道拆分", {"view": "sales", "dimension_aliases": {"channel": ["渠道"]}})
     assert operation.kind == "drilldown"
-    assert operation.values == ["渠道"]
+    assert operation.values == ["channel"]
+
+
+def test_classify_operations_use_context_members_not_business_constants():
+    replace = classify_turn_operation(
+        "换成华中看看",
+        {"view": "sales", "member_values": {"sales.region": ["华中"]}},
+    )
+    drilldown = classify_turn_operation(
+        "再按门店拆分",
+        {"view": "sales", "dimension_aliases": {"store": ["门店"]}},
+    )
+    assert replace.field == "region"
+    assert replace.values == ["华中"]
+    assert drilldown.values == ["store"]
 
 
 def test_classify_root_cause_operation():
     operation = classify_turn_operation("为什么下降了", {"view": "sales"})
     assert operation.kind == "drilldown"
     assert operation.intent == "root_cause"
+
+
+def test_classify_time_follow_up_as_structured_operation():
+    for question in ("上个月", "本季度", "今年以来", "近90天", "Q2", "2026年7月"):
+        operation = classify_turn_operation(question, {"view": "sales"})
+        assert operation.kind == "replace_time", question
 
 
 def test_analysis_plan_can_carry_turn_operation():

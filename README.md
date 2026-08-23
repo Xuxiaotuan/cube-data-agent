@@ -44,9 +44,11 @@ The first runnable vertical slice is a sales query through Cube's REST API. The 
 
 ### 真实网页示例
 
-下面截图来自本地真实请求“按区域查询 2026 年 7 月销售额”，展示了 AI 结论、执行轨迹、图表切换和输入字数计数器：
+下面截图均来自本地真实请求。数据问答截图展开了执行轨迹，普通对话截图展示了不经过 Cube 的通用回答：
 
-![本地真实对话示例](docs/assets/readme-chat-example.png)
+![数据问答与执行轨迹](docs/assets/readme-data-trace-example.png)
+
+![普通对话回答](docs/assets/readme-general-chat-example.png)
 
 ### 多轮上下文与限制
 

@@ -102,7 +102,6 @@ textarea { display: block; width: 100%; resize: none; border: 0; outline: 0; pad
 .question-counter.over-limit { color: #dc2626; font-weight: 700; }
 .composer button { align-self: flex-end; border: 0; border-radius: 12px; padding: 11px 16px; background: var(--ink); color: white; font: inherit; cursor: pointer; }
 .composer button:disabled { opacity: .5; cursor: wait; }
-.hint { color: var(--muted); text-align: center; font-size: 12px; }
 .drawer { position: fixed; z-index: 3; top: 0; right: 0; width: min(520px, 92vw); height: 100vh; padding: 34px; background: white; box-shadow: -20px 0 60px rgba(15, 23, 42, .18); transform: translateX(100%); transition: transform .2s ease; }
 .drawer.open { transform: translateX(0); }
 .drawer h2 { margin: 0 0 20px; }

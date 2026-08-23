@@ -88,10 +88,6 @@ Team Skill Router → cube_data → SemanticIndex / ai_context → Query Validat
 
 团队 Skill 的设计说明见：[Team Skill Orchestrator 设计](docs/team-skill-orchestrator-design.md)。
 
-## LangGraph 流程图
-
-![LangGraph Data Agent 流程图](docs/assets/cube-data-agent-langgraph-流程图.png)
-
 矢量图：[总体架构 SVG](docs/assets/cube-data-agent-readme-overview.svg) · [请求流程 SVG](docs/assets/cube-data-agent-readme-request-flow.svg)
 
 ## 真实对话示例

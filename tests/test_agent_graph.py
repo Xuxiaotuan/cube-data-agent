@@ -3,11 +3,15 @@ from datetime import date
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeChatModel
 from langchain_core.messages import AIMessage
-from app.agent.graph import build_sales_graph
+from app.agent.graph import build_cube_data_graph, build_sales_graph
 from app.cube.catalog import SemanticCatalog
 from app.cube.contracts import AnalysisPlan
 from app.state import async_sqlite_checkpointer
 from app.agent.skills import SkillRegistry
+
+
+def test_cube_data_graph_builder_is_the_primary_cube_entrypoint():
+    assert build_cube_data_graph is not build_sales_graph
 
 
 class FakePlannerModel(FakeChatModel):

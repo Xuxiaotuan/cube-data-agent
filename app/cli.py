@@ -4,7 +4,7 @@ import argparse
 import asyncio
 import json
 
-from app.agent.graph import build_sales_graph, default_july_plan
+from app.agent.graph import build_cube_data_graph, default_july_plan
 from app.config import get_settings
 from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClient
@@ -14,7 +14,7 @@ async def smoke() -> None:
     settings = get_settings()
     client = CubeClient(settings)
     catalog = SemanticCatalog.from_meta(await client.get_meta())
-    graph = build_sales_graph(
+    graph = build_cube_data_graph(
         llm=None,
         cube_client=client,
         catalog=catalog,

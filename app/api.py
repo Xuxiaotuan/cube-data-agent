@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent.graph import build_sales_graph
+from app.agent.graph import build_cube_data_graph
 from app.audit import AuditStore
 from app.auth import create_cube_token, principal_from_request
 from app.config import get_settings
@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI):
         catalog = SemanticCatalog.from_meta(meta)
         chat_model = build_chat_model(settings)
         async with async_sqlite_checkpointer("data/checkpoints.sqlite") as checkpointer:
-            app.state.graph = build_sales_graph(
+            app.state.graph = build_cube_data_graph(
                 llm=chat_model,
                 cube_client=cube_client,
                 catalog=catalog,

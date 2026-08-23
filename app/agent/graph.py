@@ -50,7 +50,7 @@ def _default_resolve(plan: AnalysisPlan, catalog: SemanticCatalog) -> ResolvedPl
     )
 
 
-def build_sales_graph(
+def build_cube_data_graph(
     *,
     llm: BaseChatModel,
     cube_client: CubeClient,
@@ -306,6 +306,11 @@ def build_sales_graph(
     builder.add_edge("analyze_results", "compose_answer")
     builder.add_edge("compose_answer", END)
     return builder.compile(checkpointer=checkpointer)
+
+
+def build_sales_graph(*args: Any, **kwargs: Any):
+    """Backward-compatible name for the Cube Data Skill graph."""
+    return build_cube_data_graph(*args, **kwargs)
 
 
 def default_july_plan(question: str, context: dict[str, Any]) -> AnalysisPlan:

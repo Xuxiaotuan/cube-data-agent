@@ -2,19 +2,19 @@
 
 ## 目标
 
-将当前 Cube Data Agent 收敛为一个可被团队统一编排的 `cube_data_skill`，同时允许接入不使用 Cube 的其他 Skill。LangGraph 是所有 Skill 的统一编排入口，Cube 只负责 Cube 数据域。
+将当前 Cube Data Agent 收敛为一个可被团队统一编排的 `cube_data_skill`，同时允许接入不使用 Cube 的其他 Skill。LangGraph 是所有 Skill 的统一编排入口，Cube 查询通过共享 `cube_query` Capability 提供。
 
 ## 核心边界
 
 ```text
 LangGraph Orchestrator = 统一入口、路由、状态、事件
 Skill = 一个可执行的业务能力
-Cube = cube_data_skill 的专属数据入口
+Cube = 可被声明后复用的共享数据 Capability
 ```
 
 不再使用“Cube 是整个 Agent 的唯一数据入口”这一表述，改为：
 
-> Cube 是 Cube 数据域的唯一数据入口；LangGraph 是团队 Skill 的统一编排入口。
+> LangGraph 是团队 Skill 的统一编排入口；Cube 是可由 Skill 声明并复用的共享数据 Capability。
 
 ## 目标流程
 
@@ -30,7 +30,7 @@ Conversation / Skill Router
        └─ 各自声明的工具和执行流程
 ```
 
-路由之后才加载 Skill 专属上下文。非 Cube Skill 不加载 Cube `/meta`、SemanticIndex、Cube Validator 或 Cube Client。
+路由之后才加载 Skill 专属上下文。未声明 `cube_query` 的 Skill 不加载 Cube `/meta`、SemanticIndex、Cube Validator 或 Cube Client；声明后由运行时按需注入。
 
 ## Skill 合同
 
@@ -61,7 +61,7 @@ input_schema: ChatRequest
 output_type: ChatResponse
 ```
 
-`capabilities` 只决定 Skill 可获得哪些工具，不代表模型可以任意调用未声明工具。
+`capabilities` 决定 Skill 可获得哪些共享工具，并由运行时注入；模型不能任意调用未声明工具。
 
 ## 状态边界
 
@@ -101,11 +101,11 @@ EvidencePack
 }
 ```
 
-路由器只负责选择 Skill，不负责生成 Cube Query。选择 `cube_data` 后，才进入现有 Cube 分析流程。
+路由器只负责选择 Skill，不负责生成 Cube Query。Skill 声明 `cube_query` 后，运行时才注入 Cube Capability。
 
 ## 迁移原则
 
-1. 现有 Cube 流程先整体保留，封装成 `cube_data_skill`。
+1. 现有 Cube 流程先整体保留，封装成 `cube_data_skill`，并通过共享 `cube_query` Capability 执行。
 2. 将 Cube 流程统一命名为 `build_cube_data_graph`，所有调用方直接使用新入口，不保留旧兼容入口。
 3. 新增一个最小 `general_chat_skill` 验证“不加载 Cube 也能完成请求”。
 4. 只有路由和 Skill 合同稳定后，才接入团队真实 Skill。

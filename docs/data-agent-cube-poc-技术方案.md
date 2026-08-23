@@ -16,7 +16,7 @@ LangGraph + LLM → 生成底层 SQL → 直接查询数据库
 
 该方式的问题是指标口径、表关联、权限和数据库方言都暴露给 LLM，难以稳定校验，也无法保证业务定义的一致性。
 
-本 POC 将 LangGraph 作为团队 Skill 的**统一编排入口**；Cube 是 `cube_data` Skill 的唯一数据入口，主链路调整为：
+本 POC 将 LangGraph 作为团队 Skill 的**统一编排入口**；Cube 通过共享的 `cube_query` Capability 为声明它的 Skill 提供数据能力，主链路调整为：
 
 ```text
 用户问题
@@ -143,13 +143,13 @@ Cube 内部的 `skills/catalog.yaml` 继续负责销售、库存和根因分析�
 ```text
 用户问题
 → Team Skill Router
-   ├─ cube_data → Cube Data Skill
+   ├─ cube_data → Cube Data Skill（声明 cube_query）
    │              → AnalysisPlan / SemanticFrame / CubeQuery / EvidencePack
    ├─ general_chat → 通用 LLM
    └─ 其他团队 Skill → 其自身输入合同和工具链
 ```
 
-`cube_data` 是 Cube 数据域的唯一入口，不是所有团队 Skill 的强制依赖。非 Cube Skill 不应
+`cube_data` 是当前 Cube 数据分析 Team Skill，不是所有团队 Skill 的强制依赖。Cube Capability 可由其他声明了 `cube_query` 的 Skill 复用；未声明的 Skill 不应
 加载 Cube `/meta`、SemanticIndex、Cube Validator 或 Cube Client。
 
 ### 3.2 真实对话联调记录

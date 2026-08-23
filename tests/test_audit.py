@@ -43,3 +43,19 @@ def test_audit_store_records_query_bundle_result_hash_and_event(tmp_path):
     assert "current" in row[2]
     assert event[0] == "run_completed"
     assert len(event[1]) == 64
+
+
+def test_audit_store_does_not_count_non_cube_run_as_query(tmp_path):
+    path = tmp_path / "audit.sqlite"
+    store = AuditStore(path)
+    store.record(
+        run_id="run-chat", thread_id="thread-1", query={}, queries=[],
+        skill="general_chat", capabilities_used=[], model_version=None,
+        latency_ms=5, result_row_count=None,
+    )
+    with sqlite3.connect(path) as conn:
+        row = conn.execute(
+            "select query_count, capabilities_used_json from query_audit where run_id = ?",
+            ("run-chat",),
+        ).fetchone()
+    assert row == (0, "[]")

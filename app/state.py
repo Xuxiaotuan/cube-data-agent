@@ -14,6 +14,7 @@ class AgentState(TypedDict, total=False):
     team_skill: str
     route_confidence: float
     route_reason: str
+    capabilities_used: list[str]
     conversation_context: dict[str, Any]
     semantic_context: dict[str, Any]
     semantic_frame: SemanticFrame | None

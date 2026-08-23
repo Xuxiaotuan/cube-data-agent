@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 
 from app.agent.orchestrator import build_team_orchestrator
+from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
 from app.agent.general_chat import build_general_chat_runner
 from app.agent.team_skills import TeamSkillDefinition, TeamSkillRegistry
 
@@ -37,10 +38,10 @@ def registry() -> TeamSkillRegistry:
 async def test_general_chat_branch_does_not_call_cube():
     calls: list[str] = []
 
-    async def general_runner(state, config):
+    async def general_runner(context: SkillExecutionContext):
         return {"answer": "你好", "selected_skill": "general_chat"}
 
-    async def cube_runner(state, config):
+    async def cube_runner(context: SkillExecutionContext):
         calls.append("cube")
         return {"answer": "cube"}
 
@@ -48,6 +49,7 @@ async def test_general_chat_branch_does_not_call_cube():
         router=FakeRouter("general_chat"),
         team_registry=registry(),
         skill_runners={"general_chat": general_runner, "cube_data": cube_runner},
+        capability_registry=CapabilityRegistry({"cube_query": object()}),
     )
     result = await graph.ainvoke({"question": "你好"})
     assert result["team_skill"] == "general_chat"
@@ -58,14 +60,15 @@ async def test_general_chat_branch_does_not_call_cube():
 async def test_cube_question_enters_existing_cube_graph():
     calls: list[str] = []
 
-    async def cube_runner(state, config):
-        calls.append(state["question"])
+    async def cube_runner(context: SkillExecutionContext):
+        calls.append(context.state["question"])
         return {"answer": "cube result"}
 
     graph = build_team_orchestrator(
         router=FakeRouter("cube_data"),
         team_registry=registry(),
         skill_runners={"cube_data": cube_runner},
+        capability_registry=CapabilityRegistry({"cube_query": object()}),
     )
     result = await graph.ainvoke({"question": "查询销售额"})
     assert result["team_skill"] == "cube_data"
@@ -82,5 +85,7 @@ async def test_general_chat_runner_does_not_require_cube_context():
             assert "Cube" not in messages[0][1]
             return FakeResponse()
 
-    result = await build_general_chat_runner(FakeLlm())({"question": "你好"})
+    result = await build_general_chat_runner(FakeLlm())(
+        SkillExecutionContext(state={"question": "你好"}, config={}, capabilities={})
+    )
     assert result == {"answer": "这是通用回答", "selected_skill": "general_chat"}

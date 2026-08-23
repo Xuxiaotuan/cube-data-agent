@@ -11,15 +11,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
 from app.agent.general_chat import build_general_chat_runner
-from app.agent.graph import build_cube_data_graph
 from app.agent.orchestrator import build_team_orchestrator
 from app.agent.router import SkillRouter
 from app.agent.team_skills import TeamSkillRegistry
 from app.audit import AuditStore
-from app.auth import create_cube_token, principal_from_request
+from app.auth import principal_from_request
 from app.config import get_settings
-from app.cube.catalog import SemanticCatalog
+from app.cube.capability import CubeCapability
 from app.cube.client import CubeClient, CubeClientError
 from app.llm import build_chat_model
 from app.state import async_sqlite_checkpointer
@@ -59,35 +59,34 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     async with httpx.AsyncClient(timeout=settings.cube_timeout_seconds) as http_client:
         cube_client = CubeClient(settings, http_client=http_client)
-        meta = await cube_client.get_meta()
-        catalog = SemanticCatalog.from_meta(meta)
         chat_model = build_chat_model(settings)
         async with async_sqlite_checkpointer("data/checkpoints.sqlite") as checkpointer:
-            cube_graph = build_cube_data_graph(
+            cube_capability = CubeCapability(
+                settings=settings,
+                client=cube_client,
                 llm=chat_model,
-                cube_client=cube_client,
-                catalog=catalog,
-                allowed_views={"sales", "inventory"},
                 checkpointer=checkpointer,
                 answerer=chat_model,
+                allowed_views={"sales", "inventory"},
             )
             team_registry = TeamSkillRegistry.from_file()
             team_router = SkillRouter.from_llm(chat_model)
 
-            async def cube_runner(state, config):
-                return await cube_graph.ainvoke(state, config=config)
+            async def cube_runner(context: SkillExecutionContext):
+                cube = context.capabilities["cube_query"]
+                return await cube.invoke(context.state, context.config)
 
             app.state.graph = build_team_orchestrator(
                 router=team_router,
                 team_registry=team_registry,
+                capability_registry=CapabilityRegistry({"cube_query": cube_capability}),
                 skill_runners={
                     "cube_data": cube_runner,
                     "general_chat": build_general_chat_runner(chat_model),
                 },
             )
-            app.state.cube_graph = cube_graph
+            app.state.cube_capability = cube_capability
             app.state.team_registry = team_registry
-            app.state.catalog = catalog
             app.state.cube_client = cube_client
             app.state.audit = AuditStore("data/audit.sqlite")
             yield
@@ -98,7 +97,12 @@ app = FastAPI(title="Cube Data Agent", version="0.2.0", lifespan=lifespan)
 
 @app.get("/healthz")
 async def healthz(request: Request):
-    return {"status": "ok", "views": sorted(request.app.state.catalog.views)}
+    capability = request.app.state.cube_capability
+    return {
+        "status": "ok",
+        "cube_initialized": capability.catalog is not None,
+        "views": sorted(capability.catalog.views) if capability.catalog else [],
+    }
 
 
 @app.post("/threads/{thread_id}/messages")
@@ -111,9 +115,8 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
         started = time.perf_counter()
         try:
             principal = principal_from_request(request)
-            token = create_cube_token(get_settings(), principal)
             final_state: dict[str, Any] | None = None
-            with request.app.state.cube_client.token_context(token):
+            with request.app.state.cube_capability.principal_context(principal):
                 async for native_event in graph.astream_events(
                     {"question": body.question}, config=config, version="v2"
                 ):
@@ -132,17 +135,22 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 })
                 return
             evidence = final_state.get("evidence", {})
-            query_bundle = final_state.get("cube_queries") or [final_state.get("cube_query", {})]
-            result_bundle = final_state.get("cube_results") or evidence.get("data")
+            capabilities_used = final_state.get("capabilities_used", [])
+            is_cube_run = "cube_query" in capabilities_used
+            query_bundle = final_state.get("cube_queries") or (
+                [final_state.get("cube_query", {})] if is_cube_run else []
+            )
+            result_bundle = final_state.get("cube_results") or (evidence.get("data") if is_cube_run else None)
             request.app.state.audit.record(
                 run_id=run_id,
                 thread_id=thread_id,
-                query=final_state.get("cube_query", {}),
+                query=final_state.get("cube_query", {}) if is_cube_run else {},
                 queries=query_bundle,
                 result=result_bundle,
                 evidence_refs=[item.get("name", "") for item in query_bundle],
-                skill=final_state.get("selected_skill"),
-                model_version=request.app.state.catalog.model_version,
+                capabilities_used=capabilities_used,
+                skill=final_state.get("team_skill") or final_state.get("selected_skill"),
+                model_version=request.app.state.cube_capability.model_version,
                 latency_ms=round((time.perf_counter() - started) * 1000),
                 result_row_count=evidence.get("row_count"),
             )
@@ -156,7 +164,7 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
         except CubeClientError as exc:
             request.app.state.audit.record(
                 run_id=run_id, thread_id=thread_id, query={}, skill=None,
-                model_version=request.app.state.catalog.model_version,
+                model_version=request.app.state.cube_capability.model_version,
                 latency_ms=round((time.perf_counter() - started) * 1000),
                 result_row_count=None, error_code=exc.code,
             )
@@ -164,7 +172,7 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
         except Exception as exc:  # the stream must always close with a safe error
             request.app.state.audit.record(
                 run_id=run_id, thread_id=thread_id, query={}, skill=None,
-                model_version=request.app.state.catalog.model_version,
+                model_version=request.app.state.cube_capability.model_version,
                 latency_ms=round((time.perf_counter() - started) * 1000),
                 result_row_count=None, error_code="AGENT_ERROR",
             )

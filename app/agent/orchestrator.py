@@ -6,12 +6,13 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 from langchain_core.runnables import RunnableConfig
 
+from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
 from app.agent.router import RouteDecision
 from app.agent.team_skills import TeamSkillRegistry
 from app.state import AgentState
 
 
-SkillRunner = Callable[[AgentState, RunnableConfig], Awaitable[dict[str, Any]]]
+SkillRunner = Callable[[SkillExecutionContext], Awaitable[dict[str, Any]]]
 
 
 def build_team_orchestrator(
@@ -19,6 +20,7 @@ def build_team_orchestrator(
     router: Any,
     team_registry: TeamSkillRegistry,
     skill_runners: dict[str, SkillRunner],
+    capability_registry: CapabilityRegistry,
     checkpointer: Any | None = None,
 ):
     """Build the thin top-level graph that dispatches team Skills."""
@@ -52,8 +54,17 @@ def build_team_orchestrator(
             runner = skill_runners[skill.runner]
         except KeyError as exc:
             raise ValueError(f"no runner registered for team skill: {skill_name}") from exc
-        result = await runner(state, config)
-        return {"team_skill": skill_name, **result}
+        execution_context = SkillExecutionContext(
+            state=state,
+            config=config,
+            capabilities=capability_registry.resolve(skill.capabilities),
+        )
+        result = await runner(execution_context)
+        return {
+            "team_skill": skill_name,
+            "capabilities_used": list(skill.capabilities),
+            **result,
+        }
 
     builder = StateGraph(AgentState)
     builder.add_node("route_request", route_request)

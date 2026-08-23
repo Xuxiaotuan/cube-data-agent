@@ -52,7 +52,7 @@ LangGraph 先判断用户问题应该交给哪个团队 Skill，再加载该 Ski
 
 因此，`AnalysisPlan`、`SemanticFrame`、`CubeQuery` 和 `EvidencePack` 是 `cube_data` Skill 的合同，不是所有通用对话都必须具备的字段。团队级 Skill 配置见 `skills/team_catalog.yaml`；Cube 内部销售、库存和根因 Skill 仍由 `skills/catalog.yaml` 管理。
 
-这里有两层 Skill：`cube_data` 是 Team Router 选择的团队级 Skill；`sales_analytics`、`inventory_analytics` 和 `root_cause_analysis` 是 `cube_data` 内部的业务分析 Skill。其他团队 Skill 可以完全不依赖 Cube，也可以在自己的 runner 中调用其他工具。
+这里有两层 Skill：`cube_data` 是 Team Router 选择的团队级 Skill；`sales_analytics`、`inventory_analytics` 和 `root_cause_analysis` 是 `cube_data` 内部的业务分析 Skill。Cube 查询通过共享的 `cube_query` Capability 提供，其他团队 Skill 可以声明该 Capability 后复用 Cube，也可以完全不依赖 Cube。
 
 ### Cube `ai_context`
 
@@ -76,7 +76,7 @@ Team Skill Router → cube_data → SemanticIndex / ai_context → Query Validat
 
 ## 当前架构
 
-详细架构图见上方“总体架构”；原始大图和矢量版本仍保留在 `docs/assets/`，方便下载到设计文档。Cube 只位于 `cube_data` 分支下。
+详细架构图见上方“总体架构”；原始大图和矢量版本仍保留在 `docs/assets/`，方便下载到设计文档。Cube 通过 `cube_query` Capability 按需提供给声明它的 Skill。
 
 关键实现只保留三条原则：
 
@@ -84,7 +84,7 @@ Team Skill Router → cube_data → SemanticIndex / ai_context → Query Validat
 - Team Skill Router 先选择 `cube_data`、`general_chat` 或其他团队 Skill；只有进入 `cube_data` 后，内部 Skill 才通过 `executor_type` 选择 `generic_query` 或 `driver_decomposition`。
 - 任何计划都必须经过 Skill 约束、SemanticIndex 和 Validator，才能由 CubeTools 触达 Cube。
 
-当前边界：EvidencePack 支持 Query、Result 和确定性计算结果的基础回放，不等同于逐句 Claim/Decision Provenance；原生 LangGraph SSE 是 POC 阶段的实验性对外协议；`x-role` / `x-region` 仅用于开发和演示护栏，不是正式身份认证；Skill Runtime 当前支持已有业务域和已有 Executor 的配置扩展，不定位为通用插件平台。
+当前边界：EvidencePack 支持 Query、Result 和确定性计算结果的基础回放，不等同于逐句 Claim/Decision Provenance；原生 LangGraph SSE 是 POC 阶段的实验性对外协议；`x-role` / `x-region` 仅用于开发和演示护栏，不是正式身份认证；Cube Capability 按需加载元数据并只在实际查询时创建 Cube Token；Skill Runtime 当前支持已有业务域和已有 Executor 的配置扩展，不定位为通用插件平台；顶层暂不支持多 Skill DAG 或并行编排。
 
 团队 Skill 的设计说明见：[Team Skill Orchestrator 设计](docs/team-skill-orchestrator-design.md)。
 

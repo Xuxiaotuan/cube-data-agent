@@ -7,7 +7,6 @@ from contextvars import ContextVar
 import httpx
 
 from app.config import Settings
-from app.auth import Principal, create_cube_token
 
 
 class CubeClientError(RuntimeError):
@@ -21,10 +20,13 @@ class CubeClient:
     def __init__(self, settings: Settings, http_client: httpx.AsyncClient | None = None):
         self.settings = settings
         self._http = http_client
-        self._token: ContextVar[str] = ContextVar("cube_token", default=create_cube_token(settings, Principal("admin", None)))
+        self._token: ContextVar[str | None] = ContextVar("cube_token", default=None)
 
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": self._token.get()}
+        token = self._token.get()
+        if token is None:
+            raise CubeClientError("CUBE_AUTH_REQUIRED", "Cube request requires an authorization context")
+        return {"Authorization": token}
 
     @contextmanager
     def token_context(self, token: str):

@@ -11,6 +11,7 @@ from app.cube.contracts import AnalysisPlan, AnalysisResult, EvidencePack, Resol
 class AgentState(TypedDict, total=False):
     question: str
     route_type: str
+    team_skill: str
     route_confidence: float
     route_reason: str
     conversation_context: dict[str, Any]

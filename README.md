@@ -31,7 +31,7 @@ pytest
 
 The local secret belongs in `.env`; copy `.env.example` when setting up a new machine.
 
-## Planned commands
+## Run commands
 
 ```bash
 docker compose logs -f cube
@@ -52,6 +52,28 @@ LangGraph 先判断用户问题应该交给哪个团队 Skill，再加载该 Ski
 ```
 
 因此，`AnalysisPlan`、`SemanticFrame`、`CubeQuery` 和 `EvidencePack` 是 `cube_data` Skill 的合同，不是所有通用对话都必须具备的字段。团队级 Skill 配置见 `skills/team_catalog.yaml`；Cube 内部销售、库存和根因 Skill 仍由 `skills/catalog.yaml` 管理。
+
+这里有两层 Skill：`cube_data` 是 Team Router 选择的团队级 Skill；`sales_analytics`、`inventory_analytics` 和 `root_cause_analysis` 是 `cube_data` 内部的业务分析 Skill。其他团队 Skill 可以完全不依赖 Cube，也可以在自己的 runner 中调用其他工具。
+
+### Cube `ai_context`
+
+Cube View 和 Member 的 `meta.ai_context` 是 Cube Data Skill 的业务语义上下文，用于别名解析、指标口径说明和查询策略提示；它不会决定所有请求是否使用 Cube。
+
+```yaml
+ai_context:
+  aliases: [销售额, 成交额]
+  definition: 已支付订单的成交金额，不含退款
+  use_when: [用户询问订单成交金额]
+  avoid_when: [用户询问毛利或开票金额]
+```
+
+调用链是：
+
+```text
+Team Skill Router → cube_data → SemanticIndex / ai_context → Query Validator → Cube
+```
+
+`ai_context` 负责表达业务语义，`SemanticIndex` 负责 canonical member 解析，`Validator` 负责强制执行查询边界；关键约束不依赖模型是否遵守提示。
 
 ## 当前架构
 
@@ -75,7 +97,7 @@ LangGraph 先判断用户问题应该交给哪个团队 Skill，再加载该 Ski
 
 ## 真实对话示例
 
-以下示例是在 `conda activate xxt` 环境中，使用真实 DeepSeek、运行中的 Cube API 和 PostgreSQL 执行得到的，不是 Fake LLM 或模拟结果。优化后的 4 个场景均已重新运行通过。
+以下示例记录于 `conda activate xxt` 环境，使用本地 Docker Cube API、PostgreSQL 和配置的 DeepSeek 模型执行，不是 Fake LLM 或模拟结果。示例数值对应当时的本地数据快照；重新导入数据或更换日期后，结果可能不同。
 
 ### 路由示例：不使用 Cube 的通用对话
 
@@ -148,7 +170,8 @@ POST http://localhost:8000/threads/demo-inventory/messages
 内部 LangGraph 路径：
 
 ```text
-classify_turn → understand_question → apply_turn_operation
+route_request → dispatch_skill(cube_data)
+→ classify_turn → understand_question → apply_turn_operation
 → select_skill(inventory_analytics) → resolve_members → compile_and_validate
 → CubeTools.execute_cube_query → ExecutorRegistry.generic_query → EvidencePack → compose_answer
 ```
@@ -193,7 +216,8 @@ POST http://localhost:8000/threads/demo-followup/messages
 第二轮内部 LangGraph 路径：
 
 ```text
-classify_turn(replace_filter) → understand_question → apply_turn_operation
+route_request → dispatch_skill(cube_data)
+→ classify_turn(replace_filter) → understand_question → apply_turn_operation
 → select_skill → resolve_members → compile_and_validate
 → CubeTools.execute_cube_query → ExecutorRegistry.generic_query → EvidencePack → compose_answer
 ```
@@ -236,7 +260,8 @@ POST http://localhost:8000/threads/demo-root-cause/messages
 内部 LangGraph 路径：
 
 ```text
-classify_turn → understand_question → apply_turn_operation
+route_request → dispatch_skill(cube_data)
+→ classify_turn → understand_question → apply_turn_operation
 → select_skill(root_cause_analysis) → resolve_members → compile_and_validate
 → CubeTools.execute_cube_query × 6 → root_cause_analysis
 → ExecutorRegistry.driver_decomposition → EvidencePack → compose_answer

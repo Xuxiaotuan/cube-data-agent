@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 
 from app.agent.orchestrator import build_team_orchestrator
+from app.agent.general_chat import build_general_chat_runner
 from app.agent.team_skills import TeamSkillDefinition, TeamSkillRegistry
 
 
@@ -36,10 +37,10 @@ def registry() -> TeamSkillRegistry:
 async def test_general_chat_branch_does_not_call_cube():
     calls: list[str] = []
 
-    async def general_runner(state):
+    async def general_runner(state, config):
         return {"answer": "你好", "selected_skill": "general_chat"}
 
-    async def cube_runner(state):
+    async def cube_runner(state, config):
         calls.append("cube")
         return {"answer": "cube"}
 
@@ -57,7 +58,7 @@ async def test_general_chat_branch_does_not_call_cube():
 async def test_cube_question_enters_existing_cube_graph():
     calls: list[str] = []
 
-    async def cube_runner(state):
+    async def cube_runner(state, config):
         calls.append(state["question"])
         return {"answer": "cube result"}
 
@@ -69,3 +70,17 @@ async def test_cube_question_enters_existing_cube_graph():
     result = await graph.ainvoke({"question": "查询销售额"})
     assert result["team_skill"] == "cube_data"
     assert calls == ["查询销售额"]
+
+
+@pytest.mark.asyncio
+async def test_general_chat_runner_does_not_require_cube_context():
+    class FakeResponse:
+        content = "这是通用回答"
+
+    class FakeLlm:
+        async def ainvoke(self, messages):
+            assert "Cube" not in messages[0][1]
+            return FakeResponse()
+
+    result = await build_general_chat_runner(FakeLlm())({"question": "你好"})
+    assert result == {"answer": "这是通用回答", "selected_skill": "general_chat"}

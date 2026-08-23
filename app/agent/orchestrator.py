@@ -4,13 +4,14 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
+from langchain_core.runnables import RunnableConfig
 
 from app.agent.router import RouteDecision
 from app.agent.team_skills import TeamSkillRegistry
 from app.state import AgentState
 
 
-SkillRunner = Callable[[AgentState], Awaitable[dict[str, Any]]]
+SkillRunner = Callable[[AgentState, RunnableConfig], Awaitable[dict[str, Any]]]
 
 
 def build_team_orchestrator(
@@ -37,7 +38,7 @@ def build_team_orchestrator(
             "route_reason": decision.reason,
         }
 
-    async def dispatch_skill(state: AgentState) -> AgentState:
+    async def dispatch_skill(state: AgentState, config: RunnableConfig) -> AgentState:
         if state.get("route_type") != "skill":
             return {
                 "answer": "我暂时无法判断应该使用哪个团队能力，请补充你的目标。",
@@ -51,7 +52,7 @@ def build_team_orchestrator(
             runner = skill_runners[skill.runner]
         except KeyError as exc:
             raise ValueError(f"no runner registered for team skill: {skill_name}") from exc
-        result = await runner(state)
+        result = await runner(state, config)
         return {"team_skill": skill_name, **result}
 
     builder = StateGraph(AgentState)

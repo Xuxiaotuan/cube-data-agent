@@ -35,6 +35,7 @@ class AgentState(TypedDict, total=False):
     evidence: dict[str, Any]
     error: dict[str, str]
     needs_clarification: bool
+    answer_card: dict[str, Any]
 
 
 @contextmanager

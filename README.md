@@ -40,6 +40,8 @@ uvicorn app.api:app --reload
 
 The first runnable vertical slice is a sales query through Cube's REST API. The agent never connects to PostgreSQL directly.
 
+启动 API 后打开 [http://localhost:8000/](http://localhost:8000/) 即可使用本地对话网页。网页通过 POST SSE 接收原生 LangGraph 事件和业务展示事件，按顺序渲染执行状态、文字、图表和 Evidence 来源；点击指标或图表柱状条可以查看对应的 Query 与原始结果。
+
 ## Team Skill Orchestrator
 
 LangGraph 先判断用户问题应该交给哪个团队 Skill，再加载该 Skill 的专属上下文和工具：

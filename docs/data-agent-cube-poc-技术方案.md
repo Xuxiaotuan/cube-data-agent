@@ -303,8 +303,13 @@ Cube query count = 6
 version="v2")`。服务端将原生 LangGraph 事件以 `event: langgraph` 转发，保留
 `event`、`name`、`run_id`、`parent_ids`、`tags`、`metadata` 和 `data`，不再维护一套
 手工的 planning/querying/analyzing/answering 节点事件映射。该协议当前定位为 POC 阶段的
-实验性对外协议，前端不应将完整 `metadata` / `data` 视为长期稳定契约。图流结束后发送
-稳定的 `completed` 或 `clarification` 事件；异常仍发送 `failed`。
+实验性对外协议，前端不应将完整 `metadata` / `data` 视为长期稳定契约。同时发送面向本地
+对话网页的 `status`、`evidence`、`visualization` 和 `text_delta` 业务事件；图流结束后发送
+包含 `AnswerCard` 的稳定 `completed` 或 `clarification` 事件；异常仍发送 `failed`。
+
+本地网页入口为 `http://localhost:8000/`，由 FastAPI 直接提供静态 HTML/CSS/JavaScript，
+不引入独立前端工程。`AnswerCard` 中的指标和图表都携带 `source_ref`，点击后可查看对应
+EvidencePack 的 Query、过滤条件和原始结果。
 
 P0 结果正确性约束：`EvidencePack.result_sets` 保存每个查询的完整聚合行；根因分析不依赖
 固定的 category/channel 分支，而是读取 Skill recipe 的 breakdown 元数据，使用当前期与

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 import time
 from typing import Any, AsyncIterator
 from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
@@ -22,6 +24,7 @@ from app.config import get_settings
 from app.cube.capability import CubeCapability
 from app.cube.client import CubeClient, CubeClientError
 from app.llm import build_chat_model
+from app.presentation import AnswerCard
 from app.state import async_sqlite_checkpointer
 
 
@@ -52,6 +55,22 @@ def _event_output(event: dict[str, Any]) -> dict[str, Any] | None:
     data = event.get("data")
     output = data.get("output") if isinstance(data, dict) else None
     return output if isinstance(output, dict) else None
+
+
+def _status_for_event(event: dict[str, Any]) -> str | None:
+    if event.get("event") != "on_chain_start":
+        return None
+    labels = {
+        "route_request": "正在选择团队 Skill",
+        "classify_turn": "正在理解问题",
+        "resolve_members": "正在解析业务语义",
+        "compile_and_validate": "正在校验查询",
+        "execute_cube_query": "正在查询数据",
+        "analyze_results": "正在生成分析结果",
+        "compose_answer": "正在组织回答",
+        "dispatch_skill": "正在执行 Skill",
+    }
+    return labels.get(event.get("name"))
 
 
 @asynccontextmanager
@@ -93,6 +112,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Cube Data Agent", version="0.2.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+
+
+@app.get("/", include_in_schema=False)
+async def chat_page():
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
 @app.get("/healthz")
@@ -116,15 +141,41 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
         try:
             principal = principal_from_request(request)
             final_state: dict[str, Any] | None = None
+            emitted_evidence: set[str] = set()
+            emitted_visualizations: set[str] = set()
             with request.app.state.cube_capability.principal_context(principal):
                 async for native_event in graph.astream_events(
                     {"question": body.question}, config=config, version="v2"
                 ):
                     # The SSE stream is a direct transport of native LangGraph events.
                     yield sse("langgraph", _native_sse_payload(native_event, run_id=run_id, thread_id=thread_id))
+                    status = _status_for_event(native_event)
+                    if status:
+                        yield sse("status", {"run_id": run_id, "thread_id": thread_id, "message": status})
                     output = _event_output(native_event)
-                    if output and ("answer" in output or output.get("needs_clarification")):
+                    if output:
                         final_state = {**(final_state or {}), **output}
+                        if output.get("evidence_pack"):
+                            partial_card = AnswerCard.from_state(final_state)
+                            for reference in partial_card.evidence:
+                                if reference.id in emitted_evidence:
+                                    continue
+                                emitted_evidence.add(reference.id)
+                                yield sse("evidence", {
+                                    "run_id": run_id,
+                                    "thread_id": thread_id,
+                                    "evidence": reference.model_dump(),
+                                })
+                            for visualization in partial_card.visualizations:
+                                visualization_id = ",".join(visualization.source_refs) or visualization.title
+                                if visualization_id in emitted_visualizations:
+                                    continue
+                                emitted_visualizations.add(visualization_id)
+                                yield sse("visualization", {
+                                    "run_id": run_id,
+                                    "thread_id": thread_id,
+                                    "visualization": visualization.model_dump(),
+                                })
             if final_state is None:
                 raise RuntimeError("LangGraph stream ended without a final state")
             if final_state.get("needs_clarification"):
@@ -134,6 +185,18 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                     "answer": final_state.get("answer", ""),
                 })
                 return
+            answer_card = AnswerCard.from_state(final_state)
+            for reference in answer_card.evidence:
+                if reference.id in emitted_evidence:
+                    continue
+                yield sse("evidence", {"run_id": run_id, "thread_id": thread_id, "evidence": reference.model_dump()})
+            for visualization in answer_card.visualizations:
+                visualization_id = ",".join(visualization.source_refs) or visualization.title
+                if visualization_id in emitted_visualizations:
+                    continue
+                yield sse("visualization", {"run_id": run_id, "thread_id": thread_id, "visualization": visualization.model_dump()})
+            if answer_card.text:
+                yield sse("text_delta", {"run_id": run_id, "thread_id": thread_id, "text": answer_card.text})
             evidence = final_state.get("evidence", {})
             capabilities_used = final_state.get("capabilities_used", [])
             is_cube_run = "cube_query" in capabilities_used
@@ -160,6 +223,7 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 "answer": final_state.get("answer", ""),
                 "evidence": evidence,
                 "semantic_context": final_state.get("semantic_context", {}),
+                "answer_card": answer_card.model_dump(),
             })
         except CubeClientError as exc:
             request.app.state.audit.record(

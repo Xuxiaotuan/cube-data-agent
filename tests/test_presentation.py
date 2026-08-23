@@ -19,7 +19,7 @@ def test_answer_card_links_metrics_and_charts_to_evidence():
         },
     })
 
-    assert card.metrics[0].source_ref == "q_breakdown"
+    assert card.metrics == []
     assert card.visualizations[0].source_refs == ["q_breakdown"]
     assert card.evidence[0].rows[0]["region"] == "华东"
     assert card.evidence[0].query == {"dimensions": ["sales.region"]}

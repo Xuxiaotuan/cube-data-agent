@@ -103,6 +103,8 @@ class AnswerCard(BaseModel):
                     )
                 )
                 break
+        if visualizations:
+            metrics = []
         return cls(
             text=state.get("answer", ""),
             metrics=metrics,

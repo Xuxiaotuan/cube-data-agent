@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeChatModel
 from langchain_core.messages import AIMessage
-from app.agent.graph import build_sales_graph
+from app.agent.graph import build_cube_data_graph
 from app.cube.catalog import SemanticCatalog
 from app.cube.contracts import AnalysisPlan
 from app.state import async_sqlite_checkpointer
@@ -78,7 +78,7 @@ async def test_graph_runs_single_sales_query_without_llm_or_database():
         metric_concept="销售额",
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_sales_graph(
+    graph = build_cube_data_graph(
         llm=FakeChatModel(),
         cube_client=FakeCubeClient(),
         catalog=sales_catalog(),
@@ -98,7 +98,7 @@ async def test_graph_persists_semantic_context_by_thread():
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
     async with async_sqlite_checkpointer(":memory:") as saver:
-        graph = build_sales_graph(
+        graph = build_cube_data_graph(
             llm=FakeChatModel(),
             cube_client=FakeCubeClient(),
             catalog=sales_catalog(),
@@ -119,7 +119,7 @@ async def test_graph_applies_region_replacement_to_follow_up():
         metric_concept="销售额",
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_sales_graph(
+    graph = build_cube_data_graph(
         llm=FakeChatModel(),
         cube_client=FakeCubeClient(),
         catalog=sales_catalog(),
@@ -141,7 +141,7 @@ async def test_graph_persists_canonical_semantic_frame():
         dimension_concepts=["区域"],
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_sales_graph(
+    graph = build_cube_data_graph(
         llm=FakeChatModel(),
         cube_client=BreakdownCubeClient(),
         catalog=sales_catalog(),
@@ -161,7 +161,7 @@ async def test_skill_pattern_supplies_default_trend_granularity():
         metric_concept="销售额",
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_sales_graph(
+    graph = build_cube_data_graph(
         llm=FakeChatModel(),
         cube_client=FakeCubeClient(),
         catalog=sales_catalog(),
@@ -180,7 +180,7 @@ async def test_breakdown_answer_evidence_keeps_all_rows():
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
     answerer = CapturingAnswerer()
-    graph = build_sales_graph(
+    graph = build_cube_data_graph(
         llm=FakeChatModel(),
         cube_client=BreakdownCubeClient(),
         catalog=sales_catalog(),
@@ -204,7 +204,7 @@ async def test_root_cause_uses_configured_breakdown_and_previous_only_member():
     registry.skills["root_cause_analysis"] = registry.skills["root_cause_analysis"].model_copy(update={
         "rules": [{"measures": ["sales.net_revenue"], "breakdowns": ["sales.region"]}],
     })
-    graph = build_sales_graph(
+    graph = build_cube_data_graph(
         llm=FakeChatModel(),
         cube_client=RootCauseCubeClient(),
         catalog=sales_catalog(),
@@ -234,7 +234,7 @@ async def test_custom_generic_skill_runs_without_graph_route_change():
         dimension_concepts=["区域"],
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_sales_graph(
+    graph = build_cube_data_graph(
         llm=FakeChatModel(),
         cube_client=BreakdownCubeClient(),
         catalog=sales_catalog(),

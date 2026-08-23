@@ -11,7 +11,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent.graph import build_sales_graph
+from app.agent.general_chat import build_general_chat_runner
+from app.agent.graph import build_cube_data_graph
+from app.agent.orchestrator import build_team_orchestrator
+from app.agent.router import SkillRouter
+from app.agent.team_skills import TeamSkillRegistry
 from app.audit import AuditStore
 from app.auth import create_cube_token, principal_from_request
 from app.config import get_settings
@@ -59,7 +63,7 @@ async def lifespan(app: FastAPI):
         catalog = SemanticCatalog.from_meta(meta)
         chat_model = build_chat_model(settings)
         async with async_sqlite_checkpointer("data/checkpoints.sqlite") as checkpointer:
-            app.state.graph = build_sales_graph(
+            cube_graph = build_cube_data_graph(
                 llm=chat_model,
                 cube_client=cube_client,
                 catalog=catalog,
@@ -67,6 +71,22 @@ async def lifespan(app: FastAPI):
                 checkpointer=checkpointer,
                 answerer=chat_model,
             )
+            team_registry = TeamSkillRegistry.from_file()
+            team_router = SkillRouter.from_llm(chat_model)
+
+            async def cube_runner(state, config):
+                return await cube_graph.ainvoke(state, config=config)
+
+            app.state.graph = build_team_orchestrator(
+                router=team_router,
+                team_registry=team_registry,
+                skill_runners={
+                    "cube_data": cube_runner,
+                    "general_chat": build_general_chat_runner(chat_model),
+                },
+            )
+            app.state.cube_graph = cube_graph
+            app.state.team_registry = team_registry
             app.state.catalog = catalog
             app.state.cube_client = cube_client
             app.state.audit = AuditStore("data/audit.sqlite")

@@ -50,7 +50,7 @@ def _default_resolve(plan: AnalysisPlan, catalog: SemanticCatalog) -> ResolvedPl
     )
 
 
-def build_sales_graph(
+def build_cube_data_graph(
     *,
     llm: BaseChatModel,
     cube_client: CubeClient,

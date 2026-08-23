@@ -16,20 +16,21 @@ LangGraph + LLM → 生成底层 SQL → 直接查询数据库
 
 该方式的问题是指标口径、表关联、权限和数据库方言都暴露给 LLM，难以稳定校验，也无法保证业务定义的一致性。
 
-本 POC 将 Cube 作为 Data Agent 的**唯一数据入口**，主链路调整为：
+本 POC 将 LangGraph 作为团队 Skill 的**统一编排入口**；Cube 是 `cube_data` Skill 的唯一数据入口，主链路调整为：
 
 ```text
 用户问题
 → LangGraph 理解业务语义和多轮上下文
-→ Skill 决定分析方法
-→ Cube 提供指标、维度、关联、权限与查询编译
+→ Team Skill Router 选择团队能力
+→ `cube_data` Skill 决定分析方法并由 Cube 提供指标、维度、关联、权限与查询编译
 → 数据库执行底层计算
 → LangGraph 对结果做确定性计算和业务解释
 ```
 
 ### 1.1 核心目标
 
-- 所有业务指标、维度、Join 和数据权限只在 Cube 中定义一次。
+- `cube_data` Skill 的业务指标、维度、Join 和数据权限只在 Cube 中定义一次。
+- LangGraph 可以编排不依赖 Cube 的团队 Skill；非 Cube Skill 不加载 Cube Semantic Context。
 - LLM 和 LangGraph 不直接访问数据库、不生成底层 SQL。
 - Agent 通过 Cube REST JSON Query 查询面向业务消费者的 View。
 - 支持指标查询、趋势、拆分、期间对比、有限范围的归因分析和多轮追问。
@@ -79,7 +80,13 @@ flowchart TB
     USER[用户] --> UI[Chat UI]
     UI --> API[FastAPI SSE API]
 
-    subgraph AGENT[LangGraph Data Agent]
+    subgraph ORCH[LangGraph Team Skill Orchestrator]
+        TEAMROUTER[Team Skill Router]
+        CUBE_BRANCH[cube_data Skill]
+        OTHER_BRANCH[general_chat / 其他团队 Skill]
+    end
+
+    subgraph AGENT[Cube Data Skill 内部流程]
         CONTEXT[多轮上下文]
         UNDERSTAND[问题理解与澄清]
         ROUTER[Skill 路由]
@@ -109,7 +116,10 @@ flowchart TB
         DB[(POC Database)]
     end
 
-    API --> CONTEXT --> UNDERSTAND --> ROUTER --> PLAN --> RESOLVE --> VALIDATE --> EXECUTE --> ANALYZE --> ANSWER --> API
+    API --> TEAMROUTER
+    TEAMROUTER --> CUBE_BRANCH --> CONTEXT
+    TEAMROUTER --> OTHER_BRANCH --> API
+    CONTEXT --> UNDERSTAND --> ROUTER --> PLAN --> RESOLVE --> VALIDATE --> EXECUTE --> ANALYZE --> ANSWER --> API
     CONTEXT <--> CHECKPOINT
     RESOLVE --> CATALOG
     CATALOG --> META
@@ -125,7 +135,24 @@ flowchart TB
 
 矢量版本：[cube-data-agent-langgraph-流程图.svg](assets/cube-data-agent-langgraph-流程图.svg)
 
-### 3.1 真实对话联调记录
+### 3.1 团队 Skill 路由边界
+
+团队级 Registry 使用 `skills/team_catalog.yaml`，只负责声明团队能力、路由名称和工具能力；
+Cube 内部的 `skills/catalog.yaml` 继续负责销售、库存和根因分析的领域约束，两层不要混用。
+
+```text
+用户问题
+→ Team Skill Router
+   ├─ cube_data → Cube Data Skill
+   │              → AnalysisPlan / SemanticFrame / CubeQuery / EvidencePack
+   ├─ general_chat → 通用 LLM
+   └─ 其他团队 Skill → 其自身输入合同和工具链
+```
+
+`cube_data` 是 Cube 数据域的唯一入口，不是所有团队 Skill 的强制依赖。非 Cube Skill 不应
+加载 Cube `/meta`、SemanticIndex、Cube Validator 或 Cube Client。
+
+### 3.2 真实对话联调记录
 
 以下记录于 2026-08-21 在 `conda activate xxt` 环境执行，使用 `.env` 中配置的 DeepSeek、运行中的 Cube API 和 PostgreSQL 数据。文档只保留业务输入、路由、查询摘要和结果，不包含任何密钥。
 
@@ -847,6 +874,7 @@ Database：原始数据存储和计算
 ### LangGraph 流程增强（当前实现）
 
 - 主图增加 `classify_turn` 与 `apply_turn_operation` 节点，支持新查询、筛选替换、维度下钻、根因追问和重置。
+- 顶层增加 Team Skill Router；先选择 `cube_data`、`general_chat` 或其他团队 Skill，再进入对应执行流程。
 - State Contract 集中定义在 `app/state.py`，包含计划、解析结果、Cube 查询、证据和回答等阶段字段。
 - 销售、库存、根因分析统一通过 Executor Registry 执行，Cube 继续作为稳定的数据执行工具。
 - Cube Tool 增加带 `tool_call_id` 与查询摘要的受治理执行入口。
@@ -856,7 +884,7 @@ Database：原始数据存储和计算
 
 ### Skill Registry
 
-Skill 元数据由 `skills/catalog.yaml` 统一声明，启动时由 `app/agent/skills.py` 加载，并与每个 Skill 的 `analysis_patterns.yaml` / `decomposition_rules.yaml` 合并为 `SkillDefinition`。LangGraph 使用 Registry 进行 Skill 选择和计划校验：不允许的 View、Intent 或超出最大维度数的计划会在进入 Cube 查询前被拦截。优化后真实联调的销售、库存、根因和多轮场景均通过。
+团队级 Skill 元数据由 `skills/team_catalog.yaml` 声明，并由 `app/agent/team_skills.py` 加载；Cube 内部领域 Skill 仍由 `skills/catalog.yaml` 和 `app/agent/skills.py` 管理。Team Router 只选择团队能力，不加载 Cube 元数据；进入 `cube_data` 后，内部 Registry 才执行 View、Intent 和维度约束。优化后真实联调的销售、库存、根因和多轮场景均通过。
 
 Cube View/Measure 的 `meta.ai_context` 会通过 `SemanticCatalog.build_prompt_context()` 注入 DeepSeek；`ai_context` 负责业务语义提示，Cube Query Validator 负责不可绕过的 Member、View、日期范围和行数约束。
 
@@ -864,10 +892,12 @@ Cube View/Measure 的 `meta.ai_context` 会通过 `SemanticCatalog.build_prompt_
 
 ```text
 FastAPI + LangGraph
-→ DeepSeek V4 Flash（function calling 结构化 AnalysisPlan）
+→ Team Skill Router
+→ cube_data Skill：DeepSeek V4 Flash（function calling 结构化 AnalysisPlan）
 → Semantic Catalog / Query Validator
 → Cube REST /v1/load
 → PostgreSQL
+或 general_chat Skill：DeepSeek 通用回答
 ```
 
 已落地的本地服务为：
@@ -884,6 +914,7 @@ cubejs/cubestore:arm64v8
 
 - `sales`、`inventory` 两个 Agent-facing View。
 - `sales_analytics`、`inventory_analytics`、`root_cause_analysis` 三个 Skill。
+- 团队级 `cube_data` 与 `general_chat` 两个可路由 Skill；其他团队 Skill 可按同一合同接入。
 - 单轮查询、多轮 SQLite Checkpoint、6 查询归因分解、SSE、审计记录。
 - DeepSeek `deepseek-v4-flash` 模型可用性和真实结构化计划调用。
 - PostgreSQL 对账值与 Cube 查询值一致；区域经理只能获得自身区域数据。

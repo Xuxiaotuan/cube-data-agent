@@ -106,7 +106,7 @@ EvidencePack
 ## 迁移原则
 
 1. 现有 Cube 流程先整体保留，封装成 `cube_data_skill`。
-2. 将 `build_sales_graph` 的通用命名调整为 Cube Data Skill 命名；不在第一阶段删除旧兼容入口。
+2. 将 Cube 流程统一命名为 `build_cube_data_graph`，所有调用方直接使用新入口，不保留旧兼容入口。
 3. 新增一个最小 `general_chat_skill` 验证“不加载 Cube 也能完成请求”。
 4. 只有路由和 Skill 合同稳定后，才接入团队真实 Skill。
 5. 不引入 Claim、Decision Trace、图数据库、向量数据库或正式身份认证。

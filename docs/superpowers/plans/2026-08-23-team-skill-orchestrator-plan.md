@@ -91,19 +91,16 @@ git commit -m "feat: add generic skill routing contract"
 
 **Interfaces:**
 - `build_cube_data_graph(llm, cube_client, catalog, allowed_views, planner, checkpointer, answerer, skill_registry, executor_registry, max_query_concurrency) -> CompiledStateGraph` 保留现有 Cube Data Agent 参数和行为。
-- `build_sales_graph(llm, cube_client, catalog, allowed_views, planner, checkpointer, answerer, skill_registry, executor_registry, max_query_concurrency) -> CompiledStateGraph` 暂时保留为兼容别名，内部按同名参数调用 `build_cube_data_graph`。
+- 不保留 `build_sales_graph` 旧入口；所有调用方统一使用 `build_cube_data_graph`。
 - `cube_data` 作为顶层路由使用的 Skill 名称，映射到现有销售、库存和根因 Skill Registry。
 
-- [ ] **Step 1: Write failing compatibility tests**
+- [ ] **Step 1: Write failing Cube graph tests**
 
 ```python
 def test_cube_data_graph_keeps_existing_sales_query_path():
     result = invoke_cube_data_graph("查询2026年7月销售额")
     assert result["cube_query"]["measures"] == ["sales.net_revenue"]
 
-
-def test_build_sales_graph_remains_compatible():
-    assert build_sales_graph is not None
 ```
 
 - [ ] **Step 2: Run targeted tests and record the baseline**
@@ -112,7 +109,7 @@ Run: `conda run -n xxt pytest -q tests/test_agent_graph.py tests/test_api.py`
 
 Expected: existing tests pass before the rename/refactor.
 
-- [ ] **Step 3: Rename the primary builder and add the compatibility alias**
+- [ ] **Step 3: Rename the primary builder and update all callers**
 
 Move only the public builder name and keep all Cube-specific nodes in the same module. Do not move `AnalysisPlan` or `SemanticFrame` into top-level state.
 

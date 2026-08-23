@@ -308,11 +308,6 @@ def build_cube_data_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
-def build_sales_graph(*args: Any, **kwargs: Any):
-    """Backward-compatible name for the Cube Data Skill graph."""
-    return build_cube_data_graph(*args, **kwargs)
-
-
 def default_july_plan(question: str, context: dict[str, Any]) -> AnalysisPlan:
     """Small deterministic fixture used by tests and local smoke runs."""
     return AnalysisPlan(

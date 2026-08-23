@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -38,15 +36,6 @@ class CubeCapability:
         self.catalog: SemanticCatalog | None = None
         self._graph = None
         self._lock = asyncio.Lock()
-        self._principal: ContextVar[Principal | None] = ContextVar("cube_principal", default=None)
-
-    @contextmanager
-    def principal_context(self, principal: Principal):
-        marker = self._principal.set(principal)
-        try:
-            yield
-        finally:
-            self._principal.reset(marker)
 
     async def _ensure_graph(self):
         if self._graph is not None:
@@ -73,11 +62,9 @@ class CubeCapability:
         self,
         state: AgentState,
         config: RunnableConfig,
+        principal: Principal,
     ) -> dict[str, Any]:
-        graph = await self._ensure_graph()
-        principal = self._principal.get()
-        if principal is None:
-            raise RuntimeError("Cube capability requires a request principal")
         token = create_cube_token(self.settings, principal)
         with self.client.token_context(token):
+            graph = await self._ensure_graph()
             return await graph.ainvoke(state, config=config)

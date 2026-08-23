@@ -57,8 +57,9 @@ async def test_cube_capability_loads_metadata_only_when_invoked(monkeypatch):
     )
 
     assert client.meta_calls == 0
-    with capability.principal_context(SimpleNamespace(role="admin", region=None)):
-        result = await capability.invoke({"question": "q"}, {})
+    result = await capability.invoke(
+        {"question": "q"}, {}, SimpleNamespace(role="admin", region=None)
+    )
 
     assert result == {"answer": "ok"}
     assert client.meta_calls == 1

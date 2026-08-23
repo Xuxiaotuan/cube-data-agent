@@ -10,6 +10,7 @@ from app.cube.contracts import AnalysisPlan, AnalysisResult, EvidencePack, Resol
 
 class AgentState(TypedDict, total=False):
     question: str
+    request_principal: dict[str, str | None]
     route_type: str
     team_skill: str
     route_confidence: float

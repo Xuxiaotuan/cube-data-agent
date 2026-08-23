@@ -19,7 +19,7 @@ from app.agent.orchestrator import build_team_orchestrator
 from app.agent.router import SkillRouter
 from app.agent.team_skills import TeamSkillRegistry
 from app.audit import AuditStore
-from app.auth import principal_from_request
+from app.auth import Principal, principal_from_request
 from app.config import get_settings
 from app.cube.capability import CubeCapability
 from app.cube.client import CubeClient, CubeClientError
@@ -93,7 +93,11 @@ async def lifespan(app: FastAPI):
 
             async def cube_runner(context: SkillExecutionContext):
                 cube = context.capabilities["cube_query"]
-                return await cube.invoke(context.state, context.config)
+                claims = context.state.get("request_principal")
+                if not claims or not claims.get("role"):
+                    raise RuntimeError("Cube capability requires a request principal")
+                principal = Principal(role=claims["role"], region=claims.get("region"))
+                return await cube.invoke(context.state, context.config, principal)
 
             app.state.graph = build_team_orchestrator(
                 router=team_router,
@@ -143,39 +147,43 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
             final_state: dict[str, Any] | None = None
             emitted_evidence: set[str] = set()
             emitted_visualizations: set[str] = set()
-            with request.app.state.cube_capability.principal_context(principal):
-                async for native_event in graph.astream_events(
-                    {"question": body.question}, config=config, version="v2"
-                ):
-                    # The SSE stream is a direct transport of native LangGraph events.
-                    yield sse("langgraph", _native_sse_payload(native_event, run_id=run_id, thread_id=thread_id))
-                    status = _status_for_event(native_event)
-                    if status:
-                        yield sse("status", {"run_id": run_id, "thread_id": thread_id, "message": status})
-                    output = _event_output(native_event)
-                    if output:
-                        final_state = {**(final_state or {}), **output}
-                        if output.get("evidence_pack"):
-                            partial_card = AnswerCard.from_state(final_state)
-                            for reference in partial_card.evidence:
-                                if reference.id in emitted_evidence:
-                                    continue
-                                emitted_evidence.add(reference.id)
-                                yield sse("evidence", {
-                                    "run_id": run_id,
-                                    "thread_id": thread_id,
-                                    "evidence": reference.model_dump(),
-                                })
-                            for visualization in partial_card.visualizations:
-                                visualization_id = ",".join(visualization.source_refs) or visualization.title
-                                if visualization_id in emitted_visualizations:
-                                    continue
-                                emitted_visualizations.add(visualization_id)
-                                yield sse("visualization", {
-                                    "run_id": run_id,
-                                    "thread_id": thread_id,
-                                    "visualization": visualization.model_dump(),
-                                })
+            async for native_event in graph.astream_events(
+                {
+                    "question": body.question,
+                    "request_principal": {"role": principal.role, "region": principal.region},
+                },
+                config=config,
+                version="v2",
+            ):
+                # The SSE stream is a direct transport of native LangGraph events.
+                yield sse("langgraph", _native_sse_payload(native_event, run_id=run_id, thread_id=thread_id))
+                status = _status_for_event(native_event)
+                if status:
+                    yield sse("status", {"run_id": run_id, "thread_id": thread_id, "message": status})
+                output = _event_output(native_event)
+                if output:
+                    final_state = {**(final_state or {}), **output}
+                    if output.get("evidence_pack"):
+                        partial_card = AnswerCard.from_state(final_state)
+                        for reference in partial_card.evidence:
+                            if reference.id in emitted_evidence:
+                                continue
+                            emitted_evidence.add(reference.id)
+                            yield sse("evidence", {
+                                "run_id": run_id,
+                                "thread_id": thread_id,
+                                "evidence": reference.model_dump(),
+                            })
+                        for visualization in partial_card.visualizations:
+                            visualization_id = ",".join(visualization.source_refs) or visualization.title
+                            if visualization_id in emitted_visualizations:
+                                continue
+                            emitted_visualizations.add(visualization_id)
+                            yield sse("visualization", {
+                                "run_id": run_id,
+                                "thread_id": thread_id,
+                                "visualization": visualization.model_dump(),
+                            })
             if final_state is None:
                 raise RuntimeError("LangGraph stream ended without a final state")
             if final_state.get("needs_clarification"):

@@ -81,7 +81,7 @@ class AnswerCard(BaseModel):
         metrics = [
             MetricValue(label=str(key), value=value, source_ref=source_ref)
             for key, value in key_values.items()
-            if isinstance(value, (str, int, float))
+            if _is_numeric(value)
         ]
         visualizations: list[VisualizationSpec] = []
         for reference in references:

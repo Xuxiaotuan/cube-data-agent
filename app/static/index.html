@@ -26,7 +26,10 @@
 
       <form id="composer" class="composer">
         <label class="sr-only" for="question">输入问题</label>
-        <textarea id="question" rows="2" placeholder="输入你的业务问题…" required></textarea>
+        <div class="question-wrap">
+          <textarea id="question" rows="2" maxlength="2000" placeholder="输入你的业务问题…" required></textarea>
+          <div id="question-counter" class="question-counter" aria-live="polite">0 / 2000</div>
+        </div>
         <button type="submit" aria-label="发送问题">发送 <span>↗</span></button>
       </form>
       <p class="hint">结果中的数字和图表可以点击查看 Query、口径、筛选条件和原始结果。</p>
@@ -39,6 +42,6 @@
       <pre id="source-content"></pre>
     </aside>
     <div id="drawer-backdrop" class="backdrop" hidden></div>
-    <script src="/static/app.js" defer></script>
+    <script src="/static/app.js?v=8" defer></script>
   </body>
 </html>

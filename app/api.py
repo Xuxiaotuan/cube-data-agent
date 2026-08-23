@@ -103,6 +103,7 @@ async def lifespan(app: FastAPI):
                 router=team_router,
                 team_registry=team_registry,
                 capability_registry=CapabilityRegistry({"cube_query": cube_capability}),
+                checkpointer=checkpointer,
                 skill_runners={
                     "cube_data": cube_runner,
                     "general_chat": build_general_chat_runner(chat_model),
@@ -147,6 +148,7 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
             final_state: dict[str, Any] | None = None
             emitted_evidence: set[str] = set()
             emitted_visualizations: set[str] = set()
+            emitted_trace: set[str] = set()
             async for native_event in graph.astream_events(
                 {
                     "question": body.question,
@@ -163,8 +165,17 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 output = _event_output(native_event)
                 if output:
                     final_state = {**(final_state or {}), **output}
+                    partial_card = AnswerCard.from_state(final_state)
+                    for step in partial_card.trace:
+                        if step.id in emitted_trace:
+                            continue
+                        emitted_trace.add(step.id)
+                        yield sse("trace", {
+                            "run_id": run_id,
+                            "thread_id": thread_id,
+                            "step": step.model_dump(mode="json"),
+                        })
                     if output.get("evidence_pack"):
-                        partial_card = AnswerCard.from_state(final_state)
                         for reference in partial_card.evidence:
                             if reference.id in emitted_evidence:
                                 continue
@@ -194,6 +205,15 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 })
                 return
             answer_card = AnswerCard.from_state(final_state)
+            for step in answer_card.trace:
+                if step.id in emitted_trace:
+                    continue
+                emitted_trace.add(step.id)
+                yield sse("trace", {
+                    "run_id": run_id,
+                    "thread_id": thread_id,
+                    "step": step.model_dump(mode="json"),
+                })
             for reference in answer_card.evidence:
                 if reference.id in emitted_evidence:
                     continue

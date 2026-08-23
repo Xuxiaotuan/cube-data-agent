@@ -17,6 +17,39 @@ def _is_numeric(value: Any) -> bool:
     return False
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    return value if isinstance(value, dict) else {}
+
+
+def _semantic_summary(value: Any) -> str:
+    data = _as_dict(value)
+    intent = data.get("intent", "")
+    measure = data.get("measure") or data.get("metric_concept") or "指标"
+    dimensions = data.get("dimensions") or data.get("dimension_concepts") or []
+    date_range = data.get("date_range") or []
+    summary = f"识别为{intent or '业务分析'}，指标：{measure}"
+    if dimensions:
+        summary += f"，分析维度：{'、'.join(str(item) for item in dimensions)}"
+    if date_range:
+        summary += f"，时间：{date_range[0]} 至 {date_range[-1]}"
+    return summary
+
+
+def _query_summary(queries: list[dict[str, Any]]) -> str:
+    if not queries:
+        return "已生成查询计划"
+    first = queries[0]
+    query = first.get("query", {})
+    measures = query.get("measures", [])
+    dimensions = query.get("dimensions", [])
+    return (
+        f"生成 {len(queries)} 个 Cube 查询，指标：{', '.join(measures) or '未指定'}"
+        + (f"，维度：{', '.join(dimensions)}" if dimensions else "")
+    )
+
+
 class EvidenceReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -44,6 +77,17 @@ class VisualizationSpec(BaseModel):
     measure: str | None = None
     data: list[dict[str, Any]] = Field(default_factory=list)
     source_refs: list[str] = Field(default_factory=list)
+    row_source_refs: list[str] = Field(default_factory=list)
+
+
+class TraceStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    title: str
+    summary: str = ""
+    input: Any = None
+    output: Any = None
 
 
 class AnswerCard(BaseModel):
@@ -52,7 +96,9 @@ class AnswerCard(BaseModel):
     text: str = ""
     metrics: list[MetricValue] = Field(default_factory=list)
     visualizations: list[VisualizationSpec] = Field(default_factory=list)
+    tables: list[VisualizationSpec] = Field(default_factory=list)
     evidence: list[EvidenceReference] = Field(default_factory=list)
+    trace: list[TraceStep] = Field(default_factory=list)
 
     @classmethod
     def from_state(cls, state: dict[str, Any]) -> "AnswerCard":
@@ -76,6 +122,17 @@ class AnswerCard(BaseModel):
             )
             for index, item in enumerate(result_sets)
         ]
+        row_references: list[EvidenceReference] = []
+        for reference in references:
+            for index, row in enumerate(reference.rows):
+                row_references.append(EvidenceReference(
+                    id=f"{reference.id}:row:{index}",
+                    purpose=f"{reference.purpose or '结果'} · 第 {index + 1} 行",
+                    query=reference.query,
+                    rows=[row],
+                    row_count=1,
+                ))
+        references.extend(row_references)
         source_ref = references[0].id if references else None
         key_values = payload.get("key_values", {})
         metrics = [
@@ -84,8 +141,22 @@ class AnswerCard(BaseModel):
             if _is_numeric(value)
         ]
         visualizations: list[VisualizationSpec] = []
+        tables: list[VisualizationSpec] = []
         for reference in references:
+            if ":row:" in reference.id:
+                continue
             rows = reference.rows
+            row_source_refs = [f"{reference.id}:row:{index}" for index in range(len(rows))]
+            if rows:
+                tables.append(
+                    VisualizationSpec(
+                        type="table",
+                        title=reference.purpose or "明细数据",
+                        data=rows,
+                        source_refs=[reference.id],
+                        row_source_refs=row_source_refs,
+                    )
+                )
             if len(rows) < 2:
                 continue
             columns = list(rows[0])
@@ -100,14 +171,66 @@ class AnswerCard(BaseModel):
                         measure=numeric,
                         data=rows,
                         source_refs=[reference.id],
+                        row_source_refs=row_source_refs,
                     )
                 )
                 break
         if visualizations:
             metrics = []
+        trace: list[TraceStep] = []
+        if state.get("team_skill") or state.get("route_type"):
+            trace.append(TraceStep(
+                id="route",
+                title="Skill 路由",
+                summary=f"已选择团队能力：{state.get('team_skill') or state.get('route_type')}",
+                input=state.get("question"),
+                output={
+                    "route_type": state.get("route_type"),
+                    "team_skill": state.get("team_skill"),
+                    "reason": state.get("route_reason"),
+                },
+            ))
+        if state.get("semantic_frame") or state.get("analysis_plan"):
+            trace.append(TraceStep(
+                id="semantic",
+                title="语义理解",
+                summary=_semantic_summary(state.get("semantic_frame") or state.get("analysis_plan")),
+                input=state.get("question"),
+                output=(state.get("semantic_frame") or state.get("analysis_plan")),
+            ))
+        if state.get("cube_queries"):
+            trace.append(TraceStep(
+                id="query",
+                title="查询计划",
+                summary=_query_summary(state.get("cube_queries", [])),
+                input=state.get("semantic_frame") or state.get("analysis_plan"),
+                output=state.get("cube_queries"),
+            ))
+        if state.get("evidence_pack"):
+            trace.append(TraceStep(
+                id="result",
+                title="数据结果",
+                summary=f"Cube 返回 {payload.get('row_count', 0)} 行结构化结果",
+                input=state.get("cube_queries"),
+                output={"row_count": payload.get("row_count", 0), "result_sets": result_sets},
+            ))
+        if state.get("answer"):
+            trace.append(TraceStep(
+                id="answer",
+                title="分析回答",
+                summary=(
+                    "基于已验证的数据结果生成回答"
+                    if state.get("evidence_pack")
+                    else "根据通用对话上下文生成回答"
+                ),
+                input=payload if payload else state.get("question"),
+                output=state.get("answer"),
+            ))
         return cls(
             text=state.get("answer", ""),
             metrics=metrics,
             visualizations=visualizations,
+            tables=tables,
             evidence=references,
+            trace=trace,
         )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import re
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -26,13 +27,27 @@ def build_team_orchestrator(
     """Build the thin top-level graph that dispatches team Skills."""
 
     def route_request(state: AgentState) -> AgentState:
-        decision = RouteDecision.model_validate(
-            router.route(
-                state["question"],
-                state.get("conversation_context", {}),
-                team_registry,
-            )
+        context = dict(state.get("conversation_context", {}))
+        if state.get("semantic_context"):
+            context["semantic_context"] = state["semantic_context"]
+        if state.get("needs_clarification"):
+            context["pending_clarification"] = True
+        follow_up_answer = bool(
+            context.get("pending_clarification")
+            and context.get("last_skill")
+            and re.search(r"\d{4}年\d{1,2}月|最近\d+个?月", state["question"])
         )
+        if follow_up_answer:
+            decision = RouteDecision(
+                route_type="skill",
+                skill_name=context["last_skill"],
+                confidence=1.0,
+                reason="承接上一轮待补充的查询条件",
+            )
+        else:
+            decision = RouteDecision.model_validate(
+                router.route(state["question"], context, team_registry)
+            )
         return {
             "route_type": decision.route_type,
             "team_skill": decision.skill_name,
@@ -60,9 +75,21 @@ def build_team_orchestrator(
             capabilities=capability_registry.resolve(skill.capabilities),
         )
         result = await runner(execution_context)
+        prior_context = dict(state.get("conversation_context", {}))
+        semantic_context = result.get("semantic_context") or state.get("semantic_context", {})
+        conversation_context = {
+            **prior_context,
+            "last_question": state["question"],
+            "last_answer": result.get("answer", ""),
+            "last_skill": skill_name,
+            "semantic_context": semantic_context,
+            "pending_clarification": bool(result.get("needs_clarification")),
+        }
         return {
             "team_skill": skill_name,
             "capabilities_used": list(skill.capabilities),
+            "conversation_context": conversation_context,
+            "needs_clarification": bool(result.get("needs_clarification")),
             **result,
         }
 

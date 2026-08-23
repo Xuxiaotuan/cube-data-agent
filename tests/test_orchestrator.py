@@ -89,3 +89,25 @@ async def test_general_chat_runner_does_not_require_cube_context():
         SkillExecutionContext(state={"question": "你好"}, config={}, capabilities={})
     )
     assert result == {"answer": "这是通用回答", "selected_skill": "general_chat"}
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_keeps_compact_context_for_follow_up_turns():
+    async def general_runner(context: SkillExecutionContext):
+        return {
+            "answer": "已回答",
+            "selected_skill": "general_chat",
+            "semantic_context": {"date_range": ["2026-07-01", "2026-07-31"]},
+        }
+
+    graph = build_team_orchestrator(
+        router=FakeRouter("general_chat"),
+        team_registry=registry(),
+        skill_runners={"general_chat": general_runner},
+        capability_registry=CapabilityRegistry({}),
+    )
+
+    result = await graph.ainvoke({"question": "查询7月数据"})
+
+    assert result["conversation_context"]["last_question"] == "查询7月数据"
+    assert result["conversation_context"]["semantic_context"] == {"date_range": ["2026-07-01", "2026-07-31"]}

@@ -99,8 +99,8 @@ flowchart TB
     end
 
     subgraph CUBE[Cube Semantic Layer]
-        META[/v1/meta]
-        LOAD[/v1/load]
+        META["/v1/meta"]
+        LOAD["/v1/load"]
         VIEWS[Agent-facing Views]
         MODEL[Measures Dimensions Joins]
         POLICY[Access Policies]

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 import time
@@ -13,17 +12,18 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
+from app.agent.agentscope_events import encode_sse, event_to_sse
+from app.agent.agentscope_runtime import AgentScopeRuntime, RuntimeEvent
+from app.agent.capabilities import CapabilityRegistry
 from app.agent.general_chat import build_general_chat_runner
-from app.agent.orchestrator import build_team_orchestrator
 from app.agent.router import SkillRouter
 from app.agent.skills import SkillRegistry
 from app.agent.team_skills import TeamSkillRegistry
 from app.audit import AuditStore
-from app.auth import Principal, principal_from_request
+from app.auth import principal_from_request
 from app.config import MAX_QUESTION_LENGTH, get_settings
-from app.cube.capability import CubeCapability
-from app.cube.client import CubeClient, CubeClientError
+from app.cube.capability import CubeCapability, build_cube_runner
+from app.cube.client import CubeClient
 from app.llm import build_chat_model
 from app.presentation import AnswerCard
 from app.state import async_sqlite_checkpointer
@@ -34,52 +34,7 @@ class MessageRequest(BaseModel):
 
 
 def sse(event: str, data: dict) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
-
-
-def _native_sse_payload(event: dict[str, Any], *, run_id: str, thread_id: str) -> dict[str, Any]:
-    """Serialize one LangGraph ``astream_events(version='v2')`` event for SSE."""
-    return {
-        "run_id": run_id,
-        "thread_id": thread_id,
-        "event": event.get("event"),
-        "name": event.get("name"),
-        "run_id_native": event.get("run_id"),
-        "parent_ids": event.get("parent_ids", []),
-        "tags": event.get("tags", []),
-        "metadata": event.get("metadata", {}),
-        "data": event.get("data", {}),
-    }
-
-
-def _event_output(event: dict[str, Any]) -> dict[str, Any] | None:
-    data = event.get("data")
-    output = data.get("output") if isinstance(data, dict) else None
-    return output if isinstance(output, dict) else None
-
-
-def _text_delta_for_event(event: dict[str, Any]) -> str | None:
-    if event.get("event") != "on_custom_event" or event.get("name") != "text_delta":
-        return None
-    data = event.get("data")
-    text = data.get("text") if isinstance(data, dict) else None
-    return text if isinstance(text, str) and text else None
-
-
-def _status_for_event(event: dict[str, Any]) -> str | None:
-    if event.get("event") != "on_chain_start":
-        return None
-    labels = {
-        "route_request": "正在选择团队 Skill",
-        "classify_turn": "正在理解问题",
-        "resolve_members": "正在解析业务语义",
-        "compile_and_validate": "正在校验查询",
-        "execute_cube_query": "正在查询数据",
-        "analyze_results": "正在生成分析结果",
-        "compose_answer": "正在组织回答",
-        "dispatch_skill": "正在执行 Skill",
-    }
-    return labels.get(event.get("name"))
+    return encode_sse(event, data)
 
 
 @asynccontextmanager
@@ -101,21 +56,12 @@ async def lifespan(app: FastAPI):
             team_registry = TeamSkillRegistry.from_file()
             team_router = SkillRouter.from_llm(chat_model)
 
-            async def cube_runner(context: SkillExecutionContext):
-                cube = context.capabilities["cube_query"]
-                claims = context.state.get("request_principal")
-                if not claims or not claims.get("role"):
-                    raise RuntimeError("Cube capability requires a request principal")
-                principal = Principal(role=claims["role"], region=claims.get("region"))
-                return await cube.invoke(context.state, context.config, principal)
-
-            app.state.graph = build_team_orchestrator(
+            app.state.runtime = AgentScopeRuntime(
                 router=team_router,
                 team_registry=team_registry,
                 capability_registry=CapabilityRegistry({"cube_query": cube_capability}),
-                checkpointer=checkpointer,
                 skill_runners={
-                    "cube_data": cube_runner,
+                    "cube_data": build_cube_runner(),
                     "general_chat": build_general_chat_runner(chat_model),
                 },
             )
@@ -150,144 +96,246 @@ async def public_config():
     return {"max_question_length": MAX_QUESTION_LENGTH}
 
 
+_TRACE_TITLES = {
+    "route": "Skill 路由",
+    "runner": "Skill 执行",
+}
+
+
+def _frontend_trace_event(event: RuntimeEvent) -> RuntimeEvent:
+    step = event.payload.get("step")
+    if not isinstance(step, dict) or not isinstance(step.get("id"), str):
+        raise ValueError("trace event requires a step id")
+    step_id = step["id"]
+    return RuntimeEvent(
+        "trace",
+        {
+            "step": {
+                "id": step_id,
+                "title": step.get("title") or _TRACE_TITLES.get(step_id, step_id),
+                "summary": step.get("summary", ""),
+                "input": step.get("input"),
+                "output": step.get("output"),
+            }
+        },
+    )
+
+
+def _visualization_id(visualization: Any) -> str:
+    if hasattr(visualization, "model_dump"):
+        visualization = visualization.model_dump(mode="json")
+    if not isinstance(visualization, dict):
+        raise ValueError("visualization event requires a visualization")
+    source_refs = visualization.get("source_refs")
+    if isinstance(source_refs, list) and source_refs:
+        return ",".join(str(item) for item in source_refs)
+    return str(visualization.get("title") or "visualization")
+
+
+def _answer_card_artifacts(
+    answer_card: AnswerCard,
+    *,
+    emitted_evidence: set[str],
+    emitted_visualizations: set[str],
+):
+    for reference in answer_card.evidence:
+        if reference.id in emitted_evidence:
+            continue
+        emitted_evidence.add(reference.id)
+        yield RuntimeEvent(
+            "evidence",
+            {"evidence": reference.model_dump(mode="json")},
+        )
+    for visualization in answer_card.visualizations:
+        visualization_id = _visualization_id(visualization)
+        if visualization_id in emitted_visualizations:
+            continue
+        emitted_visualizations.add(visualization_id)
+        yield RuntimeEvent(
+            "visualization",
+            {"visualization": visualization.model_dump(mode="json")},
+        )
+
+
+def _record_completed_audit(
+    request: Request,
+    *,
+    run_id: str,
+    thread_id: str,
+    started: float,
+    final_state: dict[str, Any],
+) -> None:
+    evidence = final_state.get("evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    capabilities_used = final_state.get("capabilities_used")
+    capabilities_used = capabilities_used if isinstance(capabilities_used, list) else []
+    is_cube_run = "cube_query" in capabilities_used
+    query_bundle = final_state.get("cube_queries")
+    if not isinstance(query_bundle, list):
+        cube_query = final_state.get("cube_query")
+        query_bundle = [cube_query] if is_cube_run and isinstance(cube_query, dict) else []
+    result_bundle = final_state.get("cube_results")
+    if result_bundle is None and is_cube_run:
+        result_bundle = evidence.get("data")
+    pack = final_state.get("evidence_pack")
+    pack_row_count = getattr(pack, "row_count", None)
+    if isinstance(pack, dict):
+        pack_row_count = pack.get("row_count")
+    request.app.state.audit.record(
+        run_id=run_id,
+        thread_id=thread_id,
+        query=final_state.get("cube_query", {}) if is_cube_run else {},
+        queries=query_bundle,
+        result=result_bundle,
+        evidence_refs=[
+            item.get("name", "") for item in query_bundle if isinstance(item, dict)
+        ],
+        capabilities_used=capabilities_used,
+        skill=final_state.get("team_skill") or final_state.get("selected_skill"),
+        model_version=request.app.state.cube_capability.model_version,
+        latency_ms=round((time.perf_counter() - started) * 1000),
+        result_row_count=evidence.get("row_count", pack_row_count),
+        error_code=None,
+    )
+
+
+def _record_failed_audit(
+    request: Request,
+    *,
+    run_id: str,
+    thread_id: str,
+    started: float,
+    error_code: str,
+) -> None:
+    try:
+        request.app.state.audit.record(
+            run_id=run_id,
+            thread_id=thread_id,
+            query={},
+            skill=None,
+            model_version=request.app.state.cube_capability.model_version,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+            result_row_count=None,
+            error_code=error_code,
+        )
+    except Exception:
+        pass
+
+
 @app.post("/threads/{thread_id}/messages")
 async def send_message(thread_id: str, body: MessageRequest, request: Request):
-    graph = request.app.state.graph
-    config = {"configurable": {"thread_id": thread_id}}
+    runtime = request.app.state.runtime
 
     async def event_stream() -> AsyncIterator[str]:
         run_id = f"run_{uuid4().hex}"
         started = time.perf_counter()
+        emitted_evidence: set[str] = set()
+        emitted_visualizations: set[str] = set()
+        emitted_trace: set[str] = set()
+        streamed_text = False
         try:
             principal = principal_from_request(request)
-            final_state: dict[str, Any] | None = None
-            emitted_evidence: set[str] = set()
-            emitted_visualizations: set[str] = set()
-            emitted_trace: set[str] = set()
-            streamed_text = False
-            async for native_event in graph.astream_events(
-                {
-                    "question": body.question,
-                    "request_principal": {"role": principal.role, "region": principal.region},
-                },
-                config=config,
-                version="v2",
+            principal_data = {"role": principal.role, "region": principal.region}
+            async for event in runtime.run_turn(
+                body.question,
+                thread_id,
+                principal_data,
             ):
-                # The SSE stream is a direct transport of native LangGraph events.
-                yield sse("langgraph", _native_sse_payload(native_event, run_id=run_id, thread_id=thread_id))
-                text_delta = _text_delta_for_event(native_event)
-                if text_delta:
+                if event.kind == "text_delta":
                     streamed_text = True
-                    yield sse("text_delta", {"run_id": run_id, "thread_id": thread_id, "text": text_delta})
-                status = _status_for_event(native_event)
-                if status:
-                    yield sse("status", {"run_id": run_id, "thread_id": thread_id, "message": status})
-                output = _event_output(native_event)
-                if output:
-                    final_state = {**(final_state or {}), **output}
-                    partial_card = AnswerCard.from_state(final_state)
-                    for step in partial_card.trace:
+                    yield event_to_sse(event, run_id=run_id, thread_id=thread_id)
+                    continue
+                if event.kind == "status":
+                    yield event_to_sse(event, run_id=run_id, thread_id=thread_id)
+                    continue
+                if event.kind == "trace":
+                    trace_event = _frontend_trace_event(event)
+                    emitted_trace.add(trace_event.payload["step"]["id"])
+                    yield event_to_sse(trace_event, run_id=run_id, thread_id=thread_id)
+                    continue
+                if event.kind == "evidence":
+                    # The runtime's early EvidencePack does not yet carry the
+                    # Cube queries needed for replayable source references.
+                    # The completed state follows immediately with that data.
+                    continue
+                if event.kind == "visualization":
+                    visualization = event.payload.get("visualization")
+                    visualization_id = _visualization_id(visualization)
+                    if visualization_id not in emitted_visualizations:
+                        emitted_visualizations.add(visualization_id)
+                        yield event_to_sse(event, run_id=run_id, thread_id=thread_id)
+                    continue
+                if event.kind == "failed":
+                    _record_failed_audit(
+                        request,
+                        run_id=run_id,
+                        thread_id=thread_id,
+                        started=started,
+                        error_code=str(event.payload.get("code") or "AGENT_ERROR"),
+                    )
+                    yield event_to_sse(event, run_id=run_id, thread_id=thread_id)
+                    return
+                if event.kind == "completed":
+                    final_state = event.payload
+                    answer_card = AnswerCard.from_state(final_state)
+                    for step in answer_card.trace:
                         if step.id in emitted_trace:
                             continue
                         emitted_trace.add(step.id)
-                        yield sse("trace", {
-                            "run_id": run_id,
-                            "thread_id": thread_id,
-                            "step": step.model_dump(mode="json"),
-                        })
-                    if output.get("evidence_pack"):
-                        for reference in partial_card.evidence:
-                            if reference.id in emitted_evidence:
-                                continue
-                            emitted_evidence.add(reference.id)
-                            yield sse("evidence", {
-                                "run_id": run_id,
-                                "thread_id": thread_id,
-                                "evidence": reference.model_dump(),
-                            })
-                        for visualization in partial_card.visualizations:
-                            visualization_id = ",".join(visualization.source_refs) or visualization.title
-                            if visualization_id in emitted_visualizations:
-                                continue
-                            emitted_visualizations.add(visualization_id)
-                            yield sse("visualization", {
-                                "run_id": run_id,
-                                "thread_id": thread_id,
-                                "visualization": visualization.model_dump(),
-                            })
-            if final_state is None:
-                raise RuntimeError("LangGraph stream ended without a final state")
-            if final_state.get("needs_clarification"):
-                yield sse("clarification", {
-                    "run_id": run_id,
-                    "thread_id": thread_id,
-                    "answer": final_state.get("answer", ""),
-                })
-                return
-            answer_card = AnswerCard.from_state(final_state)
-            for step in answer_card.trace:
-                if step.id in emitted_trace:
-                    continue
-                emitted_trace.add(step.id)
-                yield sse("trace", {
-                    "run_id": run_id,
-                    "thread_id": thread_id,
-                    "step": step.model_dump(mode="json"),
-                })
-            for reference in answer_card.evidence:
-                if reference.id in emitted_evidence:
-                    continue
-                yield sse("evidence", {"run_id": run_id, "thread_id": thread_id, "evidence": reference.model_dump()})
-            for visualization in answer_card.visualizations:
-                visualization_id = ",".join(visualization.source_refs) or visualization.title
-                if visualization_id in emitted_visualizations:
-                    continue
-                yield sse("visualization", {"run_id": run_id, "thread_id": thread_id, "visualization": visualization.model_dump()})
-            if answer_card.text and not streamed_text:
-                yield sse("text_delta", {"run_id": run_id, "thread_id": thread_id, "text": answer_card.text})
-            evidence = final_state.get("evidence", {})
-            capabilities_used = final_state.get("capabilities_used", [])
-            is_cube_run = "cube_query" in capabilities_used
-            query_bundle = final_state.get("cube_queries") or (
-                [final_state.get("cube_query", {})] if is_cube_run else []
-            )
-            result_bundle = final_state.get("cube_results") or (evidence.get("data") if is_cube_run else None)
-            request.app.state.audit.record(
+                        yield event_to_sse(
+                            RuntimeEvent("trace", {"step": step.model_dump(mode="json")}),
+                            run_id=run_id,
+                            thread_id=thread_id,
+                        )
+                    for artifact in _answer_card_artifacts(
+                        answer_card,
+                        emitted_evidence=emitted_evidence,
+                        emitted_visualizations=emitted_visualizations,
+                    ):
+                        yield event_to_sse(artifact, run_id=run_id, thread_id=thread_id)
+                    if answer_card.text and not streamed_text:
+                        yield event_to_sse(
+                            RuntimeEvent("text_delta", {"text": answer_card.text}),
+                            run_id=run_id,
+                            thread_id=thread_id,
+                        )
+                    _record_completed_audit(
+                        request,
+                        run_id=run_id,
+                        thread_id=thread_id,
+                        started=started,
+                        final_state=final_state,
+                    )
+                    yield event_to_sse(
+                        RuntimeEvent(
+                            "completed",
+                            {
+                                "answer": final_state.get("answer", ""),
+                                "evidence": final_state.get("evidence", {}),
+                                "semantic_context": final_state.get("semantic_context", {}),
+                                "answer_card": answer_card.model_dump(mode="json"),
+                            },
+                        ),
+                        run_id=run_id,
+                        thread_id=thread_id,
+                    )
+                    return
+            raise RuntimeError("runtime stream ended without a terminal event")
+        except Exception:  # the stream must always close with a safe error
+            _record_failed_audit(
+                request,
                 run_id=run_id,
                 thread_id=thread_id,
-                query=final_state.get("cube_query", {}) if is_cube_run else {},
-                queries=query_bundle,
-                result=result_bundle,
-                evidence_refs=[item.get("name", "") for item in query_bundle],
-                capabilities_used=capabilities_used,
-                skill=final_state.get("team_skill") or final_state.get("selected_skill"),
-                model_version=request.app.state.cube_capability.model_version,
-                latency_ms=round((time.perf_counter() - started) * 1000),
-                result_row_count=evidence.get("row_count"),
+                started=started,
+                error_code="AGENT_ERROR",
             )
-            yield sse("completed", {
-                "run_id": run_id,
-                "thread_id": thread_id,
-                "answer": final_state.get("answer", ""),
-                "evidence": evidence,
-                "semantic_context": final_state.get("semantic_context", {}),
-                "answer_card": answer_card.model_dump(),
-            })
-        except CubeClientError as exc:
-            request.app.state.audit.record(
-                run_id=run_id, thread_id=thread_id, query={}, skill=None,
-                model_version=request.app.state.cube_capability.model_version,
-                latency_ms=round((time.perf_counter() - started) * 1000),
-                result_row_count=None, error_code=exc.code,
+            yield event_to_sse(
+                RuntimeEvent(
+                    "failed",
+                    {"code": "AGENT_ERROR", "message": "请求处理失败，请稍后重试。"},
+                ),
+                run_id=run_id,
+                thread_id=thread_id,
             )
-            yield sse("failed", {"run_id": run_id, "code": exc.code, "message": str(exc)})
-        except Exception as exc:  # the stream must always close with a safe error
-            request.app.state.audit.record(
-                run_id=run_id, thread_id=thread_id, query={}, skill=None,
-                model_version=request.app.state.cube_capability.model_version,
-                latency_ms=round((time.perf_counter() - started) * 1000),
-                result_row_count=None, error_code="AGENT_ERROR",
-            )
-            yield sse("failed", {"run_id": run_id, "code": "AGENT_ERROR", "message": str(exc)})
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

@@ -1,5 +1,61 @@
-from app.api import _event_output, _native_sse_payload, _text_delta_for_event, sse
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.agent.agentscope_events import event_to_sse
 from app.agent.agentscope_runtime import RuntimeEvent
+from app.api import app, sse
+
+
+def parse_sse(payload: str) -> list[tuple[str, dict]]:
+    events = []
+    for block in payload.strip().split("\n\n"):
+        lines = block.splitlines()
+        name = next(line.removeprefix("event: ") for line in lines if line.startswith("event: "))
+        data = next(line.removeprefix("data: ") for line in lines if line.startswith("data: "))
+        events.append((name, json.loads(data)))
+    return events
+
+
+class RecordingAudit:
+    def __init__(self):
+        self.records = []
+
+    def record(self, **record):
+        self.records.append(record)
+
+
+class FakeRuntime:
+    def __init__(self, events):
+        self.events = events
+        self.calls = []
+
+    async def run_turn(self, question, thread_id, principal):
+        self.calls.append((question, thread_id, principal))
+        for event in self.events:
+            yield event
+
+
+async def post_with_runtime(monkeypatch, runtime):
+    audit = RecordingAudit()
+    monkeypatch.setattr(app.state, "runtime", runtime, raising=False)
+    monkeypatch.setattr(app.state, "audit", audit, raising=False)
+    monkeypatch.setattr(
+        app.state,
+        "cube_capability",
+        SimpleNamespace(model_version="cube-v1"),
+        raising=False,
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/threads/thread-1/messages",
+            headers={"x-role": "admin"},
+            json={"question": "查询区域销售额"},
+        )
+    return response, audit
 
 
 def test_sse_event_is_valid_and_keeps_chinese_text():
@@ -9,40 +65,150 @@ def test_sse_event_is_valid_and_keeps_chinese_text():
     assert payload.endswith("\n\n")
 
 
-def test_sse_event_can_carry_graph_trace_metadata():
-    payload = sse("langgraph", {"run_id": "run-1", "event": "on_chain_start", "name": "understand_question"})
-    assert '"run_id": "run-1"' in payload
-    assert '"name": "understand_question"' in payload
+def test_runtime_event_adapter_keeps_only_public_fields_and_server_ids():
+    payload = event_to_sse(
+        RuntimeEvent(
+            kind="text_delta",
+            payload={
+                "text": "片段",
+                "run_id": "untrusted-run",
+                "thread_id": "untrusted-thread",
+                "langgraph_node": "compose_answer",
+                "parent_ids": ["native-parent"],
+            },
+        ),
+        run_id="run-1",
+        thread_id="thread-1",
+    )
+
+    assert parse_sse(payload) == [
+        (
+            "text_delta",
+            {"run_id": "run-1", "thread_id": "thread-1", "text": "片段"},
+        )
+    ]
 
 
-def test_native_langgraph_event_is_transported_without_manual_node_mapping():
-    native = {
-        "event": "on_chain_start",
-        "name": "understand_question",
-        "run_id": "native-1",
-        "parent_ids": [],
-        "tags": [],
-        "metadata": {"langgraph_node": "understand_question"},
-        "data": {"input": {"question": "查询销售额"}},
+@pytest.mark.asyncio
+async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts(monkeypatch):
+    evidence_pack = {
+        "intent": "metric_lookup",
+        "row_count": 2,
+        "result_sets": [
+            {
+                "query_id": "main",
+                "purpose": "区域销售额",
+                "rows": [
+                    {"region": "华东", "net_revenue": "200"},
+                    {"region": "华南", "net_revenue": "100"},
+                ],
+                "row_count": 2,
+            }
+        ],
     }
-    payload = _native_sse_payload(native, run_id="run-1", thread_id="thread-1")
-    assert payload["event"] == "on_chain_start"
-    assert payload["name"] == "understand_question"
-    assert payload["metadata"]["langgraph_node"] == "understand_question"
-    assert _event_output({"data": {"output": {"answer": "ok"}}}) == {"answer": "ok"}
+    completed = {
+        "question": "查询区域销售额",
+        "route_type": "skill",
+        "team_skill": "cube_data",
+        "capabilities_used": ["cube_query"],
+        "answer": "华东销售额最高",
+        "evidence_pack": evidence_pack,
+        "evidence": {"row_count": 2},
+        "semantic_context": {"measure": "net_revenue"},
+        "cube_query": {"measures": ["sales.net_revenue"]},
+        "cube_queries": [
+            {
+                "name": "main",
+                "query": {"measures": ["sales.net_revenue"]},
+            }
+        ],
+    }
+    runtime = FakeRuntime(
+        [
+            RuntimeEvent("status", {"message": "正在执行查询"}),
+            RuntimeEvent(
+                "trace",
+                {"step": {"id": "route", "status": "completed", "summary": "已选择 cube_data"}},
+            ),
+            RuntimeEvent("text_delta", {"text": "华东销售"}),
+            RuntimeEvent("text_delta", {"text": "额最高"}),
+            RuntimeEvent("evidence", {"evidence_pack": evidence_pack}),
+            RuntimeEvent("completed", completed),
+        ]
+    )
+
+    response, audit = await post_with_runtime(monkeypatch, runtime)
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert [data["text"] for name, data in events if name == "text_delta"] == [
+        "华东销售",
+        "额最高",
+    ]
+    assert [name for name, _ in events][-1] == "completed", response.text
+    assert all(data["run_id"].startswith("run_") for _, data in events)
+    assert all(data["thread_id"] == "thread-1" for _, data in events)
+
+    evidence_events = [data["evidence"] for name, data in events if name == "evidence"]
+    assert [item["id"] for item in evidence_events] == ["main", "main:row:0", "main:row:1"]
+    assert len({item["id"] for item in evidence_events}) == len(evidence_events)
+    assert evidence_events[0]["query"] == {"measures": ["sales.net_revenue"]}
+    visualization_events = [
+        data["visualization"] for name, data in events if name == "visualization"
+    ]
+    assert len(visualization_events) == 1
+    assert visualization_events[0]["source_refs"] == ["main"]
+
+    completed_payload = events[-1][1]
+    assert completed_payload["answer"] == "华东销售额最高"
+    assert completed_payload["answer_card"]["text"] == "华东销售额最高"
+    assert completed_payload["answer_card"]["evidence"][0]["query"] == {
+        "measures": ["sales.net_revenue"]
+    }
+    assert runtime.calls == [
+        (
+            "查询区域销售额",
+            "thread-1",
+            {"role": "admin", "region": None},
+        )
+    ]
+    assert audit.records[0]["capabilities_used"] == ["cube_query"]
+    assert audit.records[0]["error_code"] is None
 
 
-def test_custom_text_event_is_converted_to_text_delta():
-    assert _text_delta_for_event({
-        "event": "on_custom_event",
-        "name": "text_delta",
-        "data": {"text": "片段"},
-    }) == "片段"
-    assert _text_delta_for_event({"event": "on_chain_end", "name": "text_delta", "data": {"text": "x"}}) is None
+@pytest.mark.asyncio
+async def test_api_forwards_failed_as_the_terminal_event(monkeypatch):
+    runtime = FakeRuntime(
+        [
+            RuntimeEvent("status", {"message": "正在执行"}),
+            RuntimeEvent(
+                "failed",
+                {"code": "RUNTIME_ERROR", "message": "运行时发生错误，请稍后重试。"},
+            ),
+        ]
+    )
+
+    response, audit = await post_with_runtime(monkeypatch, runtime)
+
+    events = parse_sse(response.text)
+    assert [name for name, _ in events] == ["status", "failed"]
+    assert events[-1][1]["code"] == "RUNTIME_ERROR"
+    assert events[-1][1]["message"] == "运行时发生错误，请稍后重试。"
+    assert audit.records[0]["error_code"] == "RUNTIME_ERROR"
 
 
-def test_runtime_event_can_be_adapted_to_frontend_sse_shape():
-    event = RuntimeEvent(kind="text_delta", payload={"text": "片段"})
-    payload = sse(event.kind, {"run_id": "run-1", "thread_id": "thread-1", **event.payload})
-    assert payload.startswith("event: text_delta\n")
-    assert '"text": "片段"' in payload
+@pytest.mark.asyncio
+async def test_api_hides_unhandled_runtime_exception(monkeypatch):
+    class BrokenRuntime:
+        async def run_turn(self, question, thread_id, principal):
+            yield RuntimeEvent("status", {"message": "正在执行"})
+            raise RuntimeError("database password is internal-secret")
+
+    response, audit = await post_with_runtime(monkeypatch, BrokenRuntime())
+
+    events = parse_sse(response.text)
+    assert [name for name, _ in events] == ["status", "failed"]
+    assert events[-1][1]["code"] == "AGENT_ERROR"
+    assert events[-1][1]["message"] == "请求处理失败，请稍后重试。"
+    assert "internal-secret" not in response.text
+    assert audit.records[0]["error_code"] == "AGENT_ERROR"

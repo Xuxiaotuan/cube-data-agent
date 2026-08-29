@@ -3,15 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from langchain_core.runnables import RunnableConfig
-
 from app.state import AgentState
+
+
+RuntimeConfig = Mapping[str, Any]
 
 
 @dataclass(frozen=True)
 class SkillExecutionContext:
     state: AgentState
-    config: RunnableConfig
+    config: RuntimeConfig
     capabilities: Mapping[str, Any]
 
 
@@ -24,4 +25,3 @@ class CapabilityRegistry:
         if unknown:
             raise ValueError(f"unknown capabilities: {', '.join(unknown)}")
         return {name: self._capabilities[name] for name in names}
-

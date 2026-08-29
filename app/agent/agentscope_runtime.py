@@ -1,11 +1,19 @@
-"""AgentScope runtime contract.
+"""AgentScope message boundary and Team Skill runtime."""
 
-The implementation is introduced in the runtime migration tasks; this module
-keeps the public types importable while the contract tests are established.
-"""
+from __future__ import annotations
 
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
+
+from agentscope.agent import AgentBase
+from agentscope.message import Msg
+
+from app.agent.agentscope_messages import UserTurn, user_turn_to_msg
+from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
+from app.agent.router import RouteDecision
+from app.agent.session_store import SessionStore
+from app.agent.team_skills import TeamSkillRegistry
 
 
 RuntimeEventKind = Literal[
@@ -19,6 +27,204 @@ class RuntimeEvent:
     payload: dict[str, Any]
 
 
+SkillRunner = Callable[[SkillExecutionContext], Awaitable[dict[str, Any]]]
+
+
+class _SkillRoutingAgent(AgentBase):
+    """Adapt the existing synchronous router to an AgentScope agent."""
+
+    def __init__(self, router: Any, registry: TeamSkillRegistry):
+        super().__init__()
+        self._router = router
+        self._registry = registry
+
+    async def observe(self, msg: Msg | list[Msg] | None) -> None:
+        return None
+
+    async def reply(self, message: Msg, *, context: dict[str, Any]) -> Msg:
+        if message.role != "user" or not isinstance(message.content, str):
+            raise ValueError("routing agent requires a text user message")
+
+        decision = RouteDecision.model_validate(
+            self._router.route(message.content, context, self._registry)
+        )
+        if decision.route_type == "skill":
+            if not decision.skill_name:
+                raise ValueError("skill route requires skill_name")
+            self._registry.get(decision.skill_name)
+
+        return Msg(
+            name="skill_router",
+            role="assistant",
+            content=decision.reason or decision.route_type,
+            metadata={"route_decision": decision.model_dump(mode="json")},
+        )
+
+
 class AgentScopeRuntime:
-    def __init__(self, **_: Any):
-        raise NotImplementedError("AgentScope runtime is not implemented yet")
+    def __init__(
+        self,
+        *,
+        router: Any,
+        team_registry: TeamSkillRegistry,
+        skill_runners: Mapping[str, SkillRunner],
+        capability_registry: CapabilityRegistry | None = None,
+        session_store: SessionStore | None = None,
+    ):
+        self.team_registry = team_registry
+        self.skill_runners = dict(skill_runners)
+        self.capability_registry = capability_registry
+        self.session_store = session_store or SessionStore()
+        self.route_agent = _SkillRoutingAgent(router, team_registry)
+
+    async def run_turn(
+        self,
+        question: str,
+        thread_id: str,
+        principal: dict[str, str | None],
+    ) -> AsyncIterator[RuntimeEvent]:
+        active_step: str | None = None
+        try:
+            prior = self.session_store.load(thread_id)
+            turn = UserTurn(question=question, principal=dict(principal))
+            user_message = user_turn_to_msg(turn)
+            self.session_store.append_user_turn(thread_id, turn)
+
+            route_context = {"messages": list(prior.messages), **prior.structured}
+            active_step = "route"
+            yield RuntimeEvent("status", {"message": "正在选择团队 Skill"})
+            yield self._trace("route", "started", "正在选择团队 Skill")
+            route_message = await self.route_agent(user_message, context=route_context)
+            decision = self._decision_from_message(route_message)
+            yield self._trace(
+                "route",
+                "completed",
+                "已完成团队 Skill 路由",
+                output={"route_type": decision.route_type, "skill_name": decision.skill_name},
+            )
+            active_step = None
+
+            if decision.route_type != "skill":
+                payload = {
+                    "route_type": decision.route_type,
+                    "route_confidence": decision.confidence,
+                    "route_reason": decision.reason,
+                    "answer": "我暂时无法判断应该使用哪个团队能力，请补充你的目标。",
+                    "needs_clarification": True,
+                }
+                self.session_store.replace_structured(thread_id, dict(prior.structured))
+                yield RuntimeEvent("text_delta", {"text": payload["answer"]})
+                yield RuntimeEvent("completed", payload)
+                return
+
+            skill_name = decision.skill_name
+            if not skill_name:
+                raise ValueError("skill route requires skill_name")
+            skill = self.team_registry.get(skill_name)
+            try:
+                runner = self.skill_runners[skill.runner]
+            except KeyError as exc:
+                raise ValueError(f"no runner registered for team skill: {skill_name}") from exc
+
+            active_step = "runner"
+            yield RuntimeEvent("status", {"message": f"正在执行 Skill：{skill_name}"})
+            yield self._trace(
+                "runner",
+                "started",
+                f"正在执行 Skill：{skill_name}",
+                input_data={"skill_name": skill_name},
+            )
+            capabilities = (
+                self.capability_registry.resolve(list(skill.capabilities))
+                if self.capability_registry is not None
+                else {}
+            )
+            state: dict[str, Any] = {
+                "question": question,
+                "request_principal": dict(principal),
+                "route_type": decision.route_type,
+                "team_skill": skill_name,
+                "route_confidence": decision.confidence,
+                "route_reason": decision.reason,
+                "conversation_context": route_context,
+            }
+            if prior.structured:
+                state["semantic_context"] = dict(prior.structured)
+
+            result = await runner(
+                SkillExecutionContext(
+                    state=state,
+                    config={"configurable": {"thread_id": thread_id}},
+                    capabilities=capabilities,
+                ),
+            )
+            if not isinstance(result, dict):
+                raise TypeError("skill runner must return a dictionary")
+
+            yield self._trace(
+                "runner",
+                "completed",
+                f"Skill 已完成：{skill_name}",
+                output={"result_fields": sorted(result)},
+            )
+            active_step = None
+
+            semantic_context = result.get("semantic_context")
+            if semantic_context is None:
+                structured = dict(prior.structured)
+            elif isinstance(semantic_context, Mapping):
+                structured = dict(semantic_context)
+            else:
+                raise TypeError("semantic_context must be a mapping")
+            self.session_store.replace_structured(thread_id, structured)
+
+            for chunk in self._text_chunks(result):
+                yield RuntimeEvent("text_delta", {"text": chunk})
+            if "evidence_pack" in result:
+                yield RuntimeEvent("evidence", {"evidence_pack": result["evidence_pack"]})
+
+            yield RuntimeEvent(
+                "completed",
+                {
+                    "team_skill": skill_name,
+                    "capabilities_used": list(skill.capabilities),
+                    **result,
+                },
+            )
+        except Exception as exc:
+            if active_step is not None:
+                yield self._trace(active_step, "failed", f"{active_step} 执行失败")
+            yield RuntimeEvent(
+                "failed",
+                {"code": "RUNTIME_ERROR", "message": str(exc)},
+            )
+
+    @staticmethod
+    def _decision_from_message(message: Msg) -> RouteDecision:
+        metadata = message.metadata or {}
+        return RouteDecision.model_validate(metadata.get("route_decision"))
+
+    @staticmethod
+    def _text_chunks(result: dict[str, Any]) -> list[str]:
+        chunks = result.get("text_chunks", [])
+        if chunks is None:
+            return []
+        if not isinstance(chunks, list) or not all(isinstance(chunk, str) for chunk in chunks):
+            raise TypeError("text_chunks must be a list of strings")
+        return chunks
+
+    @staticmethod
+    def _trace(
+        step_id: str,
+        status: Literal["started", "completed", "failed"],
+        summary: str,
+        *,
+        input_data: dict[str, Any] | None = None,
+        output: dict[str, Any] | None = None,
+    ) -> RuntimeEvent:
+        step: dict[str, Any] = {"id": step_id, "status": status, "summary": summary}
+        if input_data is not None:
+            step["input"] = input_data
+        if output is not None:
+            step["output"] = output
+        return RuntimeEvent("trace", {"step": step})

@@ -1,1 +1,1 @@
-"""LangGraph workflows for the Data Agent."""
+"""AgentScope runtime and Team Skill integrations for the Data Agent."""

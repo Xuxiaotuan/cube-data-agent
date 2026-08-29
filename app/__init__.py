@@ -1,1 +1,1 @@
-"""Cube-backed LangGraph Data Agent application."""
+"""Cube-backed Data Agent application with an AgentScope runtime."""

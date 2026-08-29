@@ -1,75 +1,70 @@
 # Cube Data Agent POC
 
-Python + LangGraph + DeepSeek Flash + Cube + PostgreSQL。
+Python + AgentScope + DeepSeek Flash + Cube + PostgreSQL。
 
-这是一个**通用对话入口**：LangGraph 负责路由、状态和流程；Team Skill 决定使用什么能力；需要企业数据时才调用 Cube；普通问题不调用 Cube。
+这是一个 **AgentScope + Cube-first 的通用对话入口**。AgentScope 负责消息、会话、Team Skill 路由和运行事件；`cube_data` Skill 以 Cube 作为受治理的数据入口；`general_chat` 处理普通问答，不会调用 Cube。
 
-## 先记住这一张图
+Cube-first 的含义是：只要进入数据分析 Skill，指标、维度和查询都从 Cube 语义模型出发，并经校验后执行；它不意味着每个问题都必须查询 Cube。
+
+## 架构与请求流程
 
 ```text
-用户问题
-   ↓
-Team Router
-   ├─ 普通问题 → general_chat → LLM → 文字回答
-   │
-   └─ 数据问题 → cube_data
-                  ↓
-        Cube Semantic Model
-                  ↓
-             业务 Skill
-                  ↓
-          查询编译与校验
-                  ↓
-              Cube → PostgreSQL
-                  ↓
-             EvidencePack
-                  ↓
-              AnswerCard → 网页
+用户 / CLI / 网页
+        ↓
+FastAPI + SSE
+        ↓
+AgentScope Runtime ──→ SessionStore（仅用户消息 + 结构化上下文）
+        ↓
+Team Skill Router
+   ┌────┴─────────────────────────────────┐
+   │                                      │
+general_chat                          cube_data
+   │                                      │
+LLM 文字回答                    Cube 语义模型 → 校验 → 执行
+   │                                      │
+   └────────────── AnswerCard / SSE ──────┤
+                                          ↓
+                                  Cube → PostgreSQL
+                                          ↓
+                                   EvidencePack / 审计
 ```
 
 ![总体架构](docs/assets/cube-data-agent-readme-overview.png)
 
-![一次请求的 LangGraph 流程](docs/assets/cube-data-agent-readme-request-flow.png)
-
-## 各组件负责什么
+![一次请求流程](docs/assets/cube-data-agent-readme-request-flow.png)
 
 | 组件 | 作用 |
 |---|---|
-| LangGraph | 路由、节点流程、状态和原生 SSE 事件 |
-| Team Skill | 判断使用 `cube_data`、`general_chat` 或其他团队能力 |
-| Business Skill | 定义销售、库存、根因分析等具体方法 |
-| Cube | 指标口径、维度语义和查询入口 |
+| AgentScope Runtime | 消息边界、会话、Skill 路由、执行和内部运行事件 |
+| Team Skill | 选择 `cube_data`、`general_chat` 或后续注册的团队能力 |
+| Cube | 数据 Skill 的指标口径、维度语义和查询入口 |
 | PostgreSQL | 保存业务事实数据 |
-| EvidencePack | 保存查询、结果和确定性计算证据 |
-| AnswerCard | 给网页展示的结论、表格、图表和来源 |
+| Python Workflow | 对 Cube 查询做确定性编译、校验、执行与分析 |
+| EvidencePack | 保存可回放的查询、结果和计算证据 |
+| AnswerCard | 供网页展示的结论、表格、图表、来源和轨迹 |
 
-关键原则：**LLM 负责理解和规划，Cube 与 Validator 负责约束和执行。**
+关键原则：**模型负责理解、路由和表达；数据问题必须由 Cube 和 Validator 约束、执行与留证。**
 
-## 一个真实问题如何执行
+## 两类请求
 
-用户输入：
+普通问题会被路由到 `general_chat`，不会加载 Cube 元数据、生成 Cube Query 或展示数据表格：
+
+```text
+帮我写一封请假邮件
+→ general_chat
+→ LLM 流式文字回答
+```
+
+数据问题会进入 `cube_data`。该 Skill 经过 Cube 语义模型、业务 Skill 选择、查询校验、执行、确定性分析和 EvidencePack：
 
 ```text
 按区域查询 2026 年 7 月销售额
+→ cube_data
+→ Semantic Model → Skill → Validator → Cube → PostgreSQL
+→ EvidencePack → AnswerCard
 ```
 
-请求入口：
-
-```text
-POST http://localhost:8000/threads/demo/messages
-```
-
-内部路径：
-
-```text
-route_request → dispatch_skill(cube_data)
-→ classify_turn → understand_question → apply_turn_operation
-→ select_skill(sales_analytics) → resolve_members
-→ compile_and_validate → Cube → PostgreSQL
-→ analyze_results → EvidencePack → AnswerCard
-```
-
-语义解析不是 Python 写死的。`销售额`、`区域` 等业务词来自 Cube 模型的 `meta.ai_context`：
+`销售额`、`区域` 等业务词来自 Cube 模型的 `meta.ai_context`，而不是在 Python 中写死：
 
 ```yaml
 ai_context:
@@ -78,62 +73,42 @@ ai_context:
   use_when: [用户询问订单成交金额]
 ```
 
-对应文件：
-
-- [Cube 销售模型](cube/model/sales.yml)
-- [语义索引](app/cube/catalog.py)
-- [查询校验器](app/cube/query.py)
-- [Cube LangGraph 子图](app/agent/graph.py)
-
-最终结果会在网页中展示为：
-
-```text
-AI 结论 + Markdown
-图表 / 原始表格切换
-数据来源和 Query
-折叠的执行轨迹
-```
-
-回答文本也是真正的 Token 流式输出：后端通过 LangGraph custom event 转发模型片段，API 转成 SSE `text_delta`，网页收到片段后立即追加显示。路由、结构化计划和查询结果仍按完整对象传输，不把半成品 JSON 展示给用户。
-
-## 普通对话不会调用 Cube
-
-```text
-帮我写一封请假邮件
-→ general_chat
-→ LLM Answer
-```
-
-`general_chat` 没有 `cube_query` capability，因此不会加载 Cube、生成 Cube Query 或展示数据表格。Team Skill 配置见：[skills/team_catalog.yaml](skills/team_catalog.yaml)。
-
-同一个 `thread_id` 可以先查数据、再进行普通聊天。每一轮都会重新路由，普通回答不会继承上一轮的图表和表格。
+相关实现：[Cube 销售模型](cube/model/sales.yml)、[语义索引](app/cube/catalog.py)、[查询校验器](app/cube/query.py)、[Cube 工作流](app/cube/workflow.py)。
 
 ## 多轮上下文
 
-LangGraph 使用 SQLite Checkpointer 保存线程状态。相同 `thread_id` 可以延续上下文，例如：
+相同 `thread_id` 会延续会话，但持久化内容严格分层：
+
+- 会保存用户消息序列、当前请求身份，以及可复用的结构化上下文（如 `last_question`、`last_skill`、`semantic_context` 和澄清状态）。
+- 不会把 AI 最终回答、EvidencePack、图表或表格写回“用户问题上下文”；它们仅作为本轮输出和审计数据。
+- 每轮请求都会重新路由。一个线程可以先查询数据，再进行普通聊天；普通聊天不会自动继承上一轮的图表或表格。
+
+例如：
 
 ```text
 第 1 轮：查询 2026 年 7 月销售额
 第 2 轮：换成华东看看
 ```
 
-系统保存的是紧凑的结构化上下文：
+第 2 轮可以复用第 1 轮确认过的结构化语义，但不能把模型上一轮的自然语言回答当成用户事实。
 
-```text
-last_question
-last_skill
-semantic_context
-pending_clarification
-```
+当前限制：单次用户问题最多 2000 个字符；更换 `thread_id` 或发送“重置 / 重新开始 / 清空上下文”即可开始新会话。最终可用上下文窗口由 `.env` 中配置的模型与服务端决定。
 
-不会把完整上一轮回答重新塞入提示词。
+## SSE 协议
 
-当前限制：
+`POST /threads/{thread_id}/messages` 返回 `text/event-stream`。每个事件都包含 `run_id` 和 `thread_id`，并使用以下公开事件名：
 
-- 单次用户问题最多 2000 个字符；
-- 应用层没有额外固定总轮数或总 Token 上限；
-- 最终上下文窗口由 `.env` 中配置的 DeepSeek 模型及服务端决定；
-- 更换 `thread_id` 或发送“重置 / 重新开始 / 清空上下文”即可开始新对话。
+| 事件 | 说明 |
+|---|---|
+| `status` | 当前阶段的人类可读状态 |
+| `trace` | 路由或 Skill 执行轨迹 |
+| `text_delta` | 模型生成时逐块发送的文本 |
+| `evidence` | 可回放的数据来源 |
+| `visualization` | 图表定义 |
+| `completed` | 本轮最终答案、结构化上下文和 AnswerCard |
+| `failed` | 脱敏后的错误码与提示；终止本轮流 |
+
+结构化结果在可用时分别发送，最后以 `completed` 收束；若运行失败则以 `failed` 收束。前端不依赖运行时内部事件字段。
 
 ## 真实网页示例
 
@@ -141,7 +116,7 @@ pending_clarification
 
 ![普通对话](docs/assets/readme-general-chat-example.png)
 
-以上示例来自本地 Docker Cube、PostgreSQL 和 DeepSeek 配置，不是 Fake LLM 或模拟结果。数据快照变化后，数值可能不同。
+上述截图来自本地 Docker Cube、PostgreSQL 和 DeepSeek 配置；数据快照变化后，数值可能不同。
 
 ## 本地运行
 
@@ -149,12 +124,16 @@ pending_clarification
 conda activate xxt
 python -m pip install -e '.[dev]'
 docker compose up -d
-pytest
+pytest -q
+ruff check .
+node --check app/static/app.js
 python -m app.cli smoke
 uvicorn app.api:app --reload
 ```
 
 打开 <http://localhost:8000/> 使用网页对话。
+
+`python -m app.cli smoke` 和网页数据问答需要可用的 Cube/PostgreSQL 服务；普通问答还需要有效的 DeepSeek 配置。密钥只放在本地 `.env`，不要提交；新环境可复制 `.env.example`。
 
 本地服务：
 
@@ -164,40 +143,22 @@ uvicorn app.api:app --reload
 | Cube API | `localhost:4000` |
 | Cube Store | Docker 内部服务 |
 
-密钥只放在本地 `.env`，不要提交到 Git；新环境可复制 `.env.example`。
-
 ## 代码阅读顺序
 
-建议只沿着一条请求学习：
-
-1. [app/api.py](app/api.py)：用户请求如何进入 LangGraph，并通过 SSE 返回。
-2. [app/agent/orchestrator.py](app/agent/orchestrator.py)：Team Router 如何选择能力并保存上下文。
-3. [skills/team_catalog.yaml](skills/team_catalog.yaml)：有哪些团队 Skill。
-4. [skills/catalog.yaml](skills/catalog.yaml)：业务 Skill 如何约束分析方法。
-5. [cube/model/sales.yml](cube/model/sales.yml)：Cube 如何描述指标、维度和 `ai_context`。
-6. [app/agent/graph.py](app/agent/graph.py)：数据问题如何经过 LangGraph 子图。
-7. [app/presentation.py](app/presentation.py)：EvidencePack 如何变成网页结果。
-8. [app/streaming.py](app/streaming.py)：模型 Token 如何转换为 LangGraph custom event。
-9. [app/static/app.js](app/static/app.js)：前端如何消费流式事件。
+1. [app/api.py](app/api.py)：请求如何进入运行时并以 SSE 返回。
+2. [app/agent/agentscope_runtime.py](app/agent/agentscope_runtime.py)：Team Skill 如何被路由、执行并产生事件。
+3. [app/agent/session_store.py](app/agent/session_store.py)：用户消息和结构化上下文如何保存。
+4. [skills/team_catalog.yaml](skills/team_catalog.yaml)：有哪些团队 Skill，以及各自声明的 capability。
+5. [app/cube/workflow.py](app/cube/workflow.py)：数据问题如何经过 Cube 语义、校验、执行与分析。
+6. [app/presentation.py](app/presentation.py)：EvidencePack 如何变成网页结果。
+7. [app/static/app.js](app/static/app.js)：前端如何消费流式事件。
 
 ## 当前边界
 
 - 当前 POC 覆盖销售、库存、根因分析和通用对话；
-- Cube 是 `cube_data` Skill 的数据入口，但其他 Team Skill 可以独立运行，也可以声明后复用 Cube；
+- Cube 是 `cube_data` Skill 的数据入口，其他 Team Skill 可以独立运行，也可在声明 capability 后复用 Cube；
 - EvidencePack 支持 Query、Result 和计算结果基础回放，不是逐句 Claim Provenance；
-- 原生 LangGraph SSE 是 POC 阶段实验协议；
-- `x-role` / `x-region` 只是开发和演示护栏，不是 OIDC/JWT；
+- `x-role` / `x-region` 是开发和演示护栏，不是 OIDC/JWT；
 - 当前 Skill Runtime 支持已有业务域和 Executor 的配置扩展，不定位为通用插件平台。
 
-## 最近一次验证记录
-
-最近一次代码提交的验证结果：
-
-```text
-pytest -q              81 passed
-ruff check .           passed
-node --check app.js    passed
-python -m app.cli smoke passed
-```
-
-完整技术方案和详细对话记录见：[docs/data-agent-cube-poc-技术方案.md](docs/data-agent-cube-poc-技术方案.md)。
+完整设计见：[AgentScope 重构设计](docs/superpowers/specs/2026-08-29-agentscope-refactor-design.md)。

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 
+from app.agent.capabilities import SkillExecutionContext
 from app.agent.graph import build_cube_data_graph
 from app.auth import Principal, create_cube_token
 from app.config import Settings
@@ -68,3 +70,19 @@ class CubeCapability:
         with self.client.token_context(token):
             graph = await self._ensure_graph()
             return await graph.ainvoke(state, config=config)
+
+
+def build_cube_runner() -> Callable[
+    [SkillExecutionContext], Awaitable[dict[str, Any]]
+]:
+    """Adapt the request-scoped Cube capability to a Team Skill runner."""
+
+    async def run(context: SkillExecutionContext) -> dict[str, Any]:
+        claims = context.state.get("request_principal")
+        if not claims or not claims.get("role"):
+            raise RuntimeError("Cube capability requires a request principal")
+        principal = Principal(role=claims["role"], region=claims.get("region"))
+        cube = context.capabilities["cube_query"]
+        return await cube.invoke(context.state, context.config, principal)
+
+    return run

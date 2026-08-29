@@ -18,7 +18,17 @@ def build_general_chat_runner(llm: BaseChatModel):
             ("system", GENERAL_CHAT_SYSTEM),
             ("human", state["question"]),
         ]
-        content = await stream_llm_text(llm, messages, config=context.config)
-        return {"answer": content, "selected_skill": "general_chat"}
+        text_chunks: list[str] = []
+        content = await stream_llm_text(
+            llm,
+            messages,
+            config=context.config,
+            on_text=text_chunks.append,
+        )
+        return {
+            "answer": content,
+            "text_chunks": text_chunks,
+            "selected_skill": "general_chat",
+        }
 
     return run

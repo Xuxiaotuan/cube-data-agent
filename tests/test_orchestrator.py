@@ -88,7 +88,11 @@ async def test_general_chat_runner_does_not_require_cube_context():
     result = await build_general_chat_runner(FakeLlm())(
         SkillExecutionContext(state={"question": "你好"}, config={}, capabilities={})
     )
-    assert result == {"answer": "这是通用回答", "selected_skill": "general_chat"}
+    assert result == {
+        "answer": "这是通用回答",
+        "text_chunks": ["这是通用回答"],
+        "selected_skill": "general_chat",
+    }
 
 
 @pytest.mark.asyncio

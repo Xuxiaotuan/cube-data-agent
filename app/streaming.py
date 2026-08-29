@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from langchain_core.callbacks import adispatch_custom_event
@@ -28,6 +28,7 @@ async def stream_llm_text(
     messages: Sequence[tuple[str, str] | BaseMessage],
     *,
     config: RunnableConfig | None = None,
+    on_text: Callable[[str], None] | None = None,
 ) -> str:
     parts: list[str] = []
     async for chunk in llm.astream(messages):
@@ -35,6 +36,8 @@ async def stream_llm_text(
         if not text:
             continue
         parts.append(text)
+        if on_text is not None:
+            on_text(text)
         try:
             await adispatch_custom_event("text_delta", {"text": text}, config=config)
         except RuntimeError as exc:

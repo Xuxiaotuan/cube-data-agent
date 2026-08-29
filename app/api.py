@@ -43,13 +43,12 @@ async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(timeout=settings.cube_timeout_seconds) as http_client:
         cube_client = CubeClient(settings, http_client=http_client)
         chat_model = build_chat_model(settings)
-        async with async_sqlite_checkpointer("data/checkpoints.sqlite") as checkpointer:
+        async with async_sqlite_checkpointer("data/checkpoints.sqlite"):
             skill_registry = SkillRegistry.from_directory()
             cube_capability = CubeCapability(
                 settings=settings,
                 client=cube_client,
                 llm=chat_model,
-                checkpointer=checkpointer,
                 answerer=chat_model,
                 allowed_views=skill_registry.allowed_views(),
             )

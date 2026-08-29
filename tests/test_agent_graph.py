@@ -2,18 +2,15 @@ import asyncio
 from datetime import date
 
 import pytest
-from langchain_core.language_models.fake_chat_models import FakeChatModel
-from langchain_core.messages import AIMessage
-from app.agent.graph import build_cube_data_graph
 from app.cube.catalog import SemanticCatalog
 from app.cube.contracts import AnalysisPlan
-from app.state import async_sqlite_checkpointer
+from app.cube.workflow import build_cube_data_workflow
 from app.agent.skills import SkillRegistry
 
 
-class FakePlannerModel(FakeChatModel):
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        return self._llm_type  # pragma: no cover
+class FakeChunk:
+    def __init__(self, content):
+        self.content = content
 
 
 class FakeCubeClient:
@@ -52,7 +49,7 @@ class CapturingAnswerer:
 
     async def astream(self, messages):
         self.messages = messages
-        yield AIMessage(content="captured")
+        yield FakeChunk(content="captured")
 
 
 class BlockingAnswerer:
@@ -61,9 +58,9 @@ class BlockingAnswerer:
         self.finished = asyncio.Event()
 
     async def astream(self, messages):
-        yield AIMessage(content="第一块")
+        yield FakeChunk(content="第一块")
         await self.allow_finish.wait()
-        yield AIMessage(content="第二块")
+        yield FakeChunk(content="第二块")
         self.finished.set()
 
 
@@ -85,80 +82,95 @@ def sales_catalog():
 
 
 @pytest.mark.asyncio
-async def test_graph_runs_single_sales_query_without_llm_or_database():
+async def test_workflow_runs_single_sales_query_without_llm_or_database():
     plan = AnalysisPlan(
         intent="metric_lookup",
         metric_concept="销售额",
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
+    workflow = build_cube_data_workflow(
+        llm=object(),
         cube_client=FakeCubeClient(),
         catalog=sales_catalog(),
         planner=lambda question, context: plan,
     )
-    result = await graph.ainvoke({"question": "7月销售额是多少？"})
+    result = await workflow({"question": "7月销售额是多少？"})
     assert result["selected_skill"] == "sales_analytics"
     assert result["cube_query"]["measures"] == ["sales.net_revenue"]
     assert result["answer"].startswith("查询完成")
 
 
 @pytest.mark.asyncio
-async def test_graph_persists_semantic_context_by_thread():
+async def test_workflow_uses_explicit_semantic_context_without_a_checkpoint():
     plan = AnalysisPlan(
         intent="metric_lookup",
         metric_concept="销售额",
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    async with async_sqlite_checkpointer(":memory:") as saver:
-        graph = build_cube_data_graph(
-            llm=FakeChatModel(),
-            cube_client=FakeCubeClient(),
-            catalog=sales_catalog(),
-            planner=lambda question, context: plan,
-            checkpointer=saver,
-        )
-        config = {"configurable": {"thread_id": "thread-1"}}
-        first = await graph.ainvoke({"question": "7月销售额是多少？"}, config)
-        second = await graph.ainvoke({"question": "继续查看"}, config)
-        assert first["semantic_context"]["metric_concept"] == "销售额"
-        assert second["semantic_context"]["date_range"] == ["2026-07-01", "2026-07-31"]
+    planner_contexts = []
+
+    def planner(question, context):
+        planner_contexts.append(dict(context))
+        return plan
+
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=FakeCubeClient(),
+        catalog=sales_catalog(),
+        planner=planner,
+    )
+    first = await workflow({"question": "7月销售额是多少？"})
+    second = await workflow(
+        {
+            "question": "继续查看",
+            "semantic_context": first["semantic_context"],
+        }
+    )
+
+    assert first["semantic_context"]["metric_concept"] == "销售额"
+    assert second["semantic_context"]["date_range"] == ["2026-07-01", "2026-07-31"]
+    assert planner_contexts[1]["date_range"] == ["2026-07-01", "2026-07-31"]
 
 
 @pytest.mark.asyncio
-async def test_graph_does_not_guess_unknown_follow_up_member_values():
+async def test_workflow_does_not_guess_unknown_follow_up_member_values():
     plan = AnalysisPlan(
         intent="metric_lookup",
         metric_concept="销售额",
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
+    workflow = build_cube_data_workflow(
+        llm=object(),
         cube_client=FakeCubeClient(),
         catalog=sales_catalog(),
         planner=lambda question, context: plan,
     )
-    await graph.ainvoke({"question": "7月销售额是多少？"})
-    result = await graph.ainvoke({"question": "换成华东看看"})
+    first = await workflow({"question": "7月销售额是多少？"})
+    result = await workflow(
+        {
+            "question": "换成华东看看",
+            "semantic_context": first["semantic_context"],
+        }
+    )
     assert result["turn_operation"].kind == "new_query"
     assert result["evidence_pack"].row_count == 1
 
 
 @pytest.mark.asyncio
-async def test_graph_persists_canonical_semantic_frame():
+async def test_workflow_returns_canonical_semantic_frame():
     plan = AnalysisPlan(
         intent="breakdown",
         metric_concept="销售额",
         dimension_concepts=["区域"],
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
+    workflow = build_cube_data_workflow(
+        llm=object(),
         cube_client=BreakdownCubeClient(),
         catalog=sales_catalog(),
         planner=lambda question, context: plan,
     )
-    result = await graph.ainvoke({"question": "按区域拆分7月销售额"})
+    result = await workflow({"question": "按区域拆分7月销售额"})
     frame = result["semantic_frame"]
     assert frame.measure == "sales.net_revenue"
     assert frame.dimensions == ["sales.region"]
@@ -172,13 +184,13 @@ async def test_skill_pattern_supplies_default_trend_granularity():
         metric_concept="销售额",
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
+    workflow = build_cube_data_workflow(
+        llm=object(),
         cube_client=FakeCubeClient(),
         catalog=sales_catalog(),
         planner=lambda question, context: plan,
     )
-    result = await graph.ainvoke({"question": "看7月销售趋势"})
+    result = await workflow({"question": "看7月销售趋势"})
     assert result["cube_query"]["timeDimensions"][0]["granularity"] == "month"
 
 
@@ -191,41 +203,17 @@ async def test_breakdown_answer_evidence_keeps_all_rows():
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
     answerer = CapturingAnswerer()
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
+    workflow = build_cube_data_workflow(
+        llm=object(),
         cube_client=BreakdownCubeClient(),
         catalog=sales_catalog(),
         planner=lambda question, context: plan,
         answerer=answerer,
     )
-    result = await graph.ainvoke({"question": "按区域拆分7月销售额"})
+    result = await workflow({"question": "按区域拆分7月销售额"})
     assert len(result["evidence_pack"].result_sets) == 1
     assert len(result["evidence_pack"].result_sets[0].rows) == 4
     assert "华南" in str(answerer.messages)
-
-
-@pytest.mark.asyncio
-async def test_answer_stream_emits_text_delta_custom_event():
-    plan = AnalysisPlan(
-        intent="breakdown",
-        metric_concept="销售额",
-        dimension_concepts=["区域"],
-        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
-    )
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
-        cube_client=BreakdownCubeClient(),
-        catalog=sales_catalog(),
-        planner=lambda question, context: plan,
-        answerer=CapturingAnswerer(),
-    )
-
-    events = []
-    async for event in graph.astream_events({"question": "按区域拆分7月销售额"}, version="v2"):
-        if event.get("event") == "on_custom_event" and event.get("name") == "text_delta":
-            events.append(event["data"]["text"])
-
-    assert events == ["captured"]
 
 
 @pytest.mark.asyncio
@@ -244,16 +232,16 @@ async def test_answer_stream_calls_text_emitter_before_model_finishes():
         emitted.append(text)
         first_chunk_seen.set()
 
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
+    workflow = build_cube_data_workflow(
+        llm=object(),
         cube_client=BreakdownCubeClient(),
         catalog=sales_catalog(),
         planner=lambda question, context: plan,
         answerer=answerer,
         text_emitter=emit_text,
     )
-    graph_task = asyncio.create_task(
-        graph.ainvoke({"question": "按区域拆分7月销售额"})
+    workflow_task = asyncio.create_task(
+        workflow({"question": "按区域拆分7月销售额"})
     )
     try:
         await asyncio.wait_for(first_chunk_seen.wait(), timeout=0.5)
@@ -261,7 +249,7 @@ async def test_answer_stream_calls_text_emitter_before_model_finishes():
         assert not answerer.finished.is_set()
     finally:
         answerer.allow_finish.set()
-    result = await graph_task
+    result = await workflow_task
 
     assert emitted == ["第一块", "第二块"]
     assert result["answer"] == "第一块第二块"
@@ -278,21 +266,21 @@ async def test_root_cause_uses_configured_breakdown_and_previous_only_member():
     registry.skills["root_cause_analysis"] = registry.skills["root_cause_analysis"].model_copy(update={
         "rules": [{"measures": ["sales.net_revenue"], "breakdowns": ["sales.region"]}],
     })
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
+    workflow = build_cube_data_workflow(
+        llm=object(),
         cube_client=RootCauseCubeClient(),
         catalog=sales_catalog(),
         planner=lambda question, context: plan,
         skill_registry=registry,
     )
-    result = await graph.ainvoke({"question": "为什么下降"})
+    result = await workflow({"question": "为什么下降"})
     assert any(item["name"] == "region_current" for item in result["cube_queries"])
     drivers = result["evidence"]["data"]["drivers"]
     assert any(driver["member"] == "华南" and driver["delta"] == -50 for driver in drivers)
 
 
 @pytest.mark.asyncio
-async def test_custom_generic_skill_runs_without_graph_route_change():
+async def test_custom_generic_skill_runs_without_workflow_route_change():
     base = SkillRegistry.from_directory().get("sales_analytics")
     registry = SkillRegistry({
         "regional_breakdown": base.model_copy(update={
@@ -308,13 +296,13 @@ async def test_custom_generic_skill_runs_without_graph_route_change():
         dimension_concepts=["区域"],
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
     )
-    graph = build_cube_data_graph(
-        llm=FakeChatModel(),
+    workflow = build_cube_data_workflow(
+        llm=object(),
         cube_client=BreakdownCubeClient(),
         catalog=sales_catalog(),
         planner=lambda question, context: plan,
         skill_registry=registry,
     )
-    result = await graph.ainvoke({"question": "按区域拆分"})
+    result = await workflow({"question": "按区域拆分"})
     assert result["selected_skill"] == "regional_breakdown"
     assert result["evidence_pack"].row_count == 4

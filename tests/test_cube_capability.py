@@ -43,34 +43,33 @@ class FakeCubeClient:
 @pytest.mark.asyncio
 async def test_cube_capability_loads_metadata_only_when_invoked(monkeypatch):
     client = FakeCubeClient()
-    graph_calls = []
+    workflow_calls = []
 
-    async def fake_invoke(state, config=None):
-        graph_calls.append((state, config))
+    async def fake_workflow(state):
+        workflow_calls.append(state)
         return {"answer": "ok"}
 
     monkeypatch.setattr(
-        "app.cube.capability.build_cube_data_graph",
-        lambda **kwargs: SimpleNamespace(ainvoke=fake_invoke),
+        "app.cube.capability.build_cube_data_workflow",
+        lambda **kwargs: fake_workflow,
     )
     capability = CubeCapability(
         settings=SimpleNamespace(cube_token_ttl_seconds=300, cube_api_secret="secret"),
         client=client,
         llm=object(),
-        checkpointer=object(),
         answerer=object(),
         allowed_views={"sales"},
     )
 
     assert client.meta_calls == 0
     result = await capability.invoke(
-        {"question": "q"}, {}, SimpleNamespace(role="admin", region=None)
+        {"question": "q"}, SimpleNamespace(role="admin", region=None)
     )
 
     assert result == {"answer": "ok"}
     assert client.meta_calls == 1
     assert len(client.tokens) == 1
-    assert graph_calls[0][0]["question"] == "q"
+    assert workflow_calls[0]["question"] == "q"
 
 
 @pytest.mark.asyncio
@@ -88,7 +87,7 @@ async def test_cube_runner_preserves_structured_cube_result(monkeypatch, tmp_pat
             )
         ],
     )
-    graph_result = {
+    workflow_result = {
         "answer": "销售额为 100",
         "evidence_pack": evidence_pack,
         "semantic_context": {"date_range": ["2026-08-01", "2026-08-31"]},
@@ -98,20 +97,18 @@ async def test_cube_runner_preserves_structured_cube_result(monkeypatch, tmp_pat
         ],
     }
 
-    async def fake_invoke(state, config=None):
+    async def fake_workflow(state):
         assert state["question"] == "查询八月销售额"
-        assert config == {"configurable": {"thread_id": "thread-1"}}
-        return graph_result
+        return workflow_result
 
     monkeypatch.setattr(
-        "app.cube.capability.build_cube_data_graph",
-        lambda **kwargs: SimpleNamespace(ainvoke=fake_invoke),
+        "app.cube.capability.build_cube_data_workflow",
+        lambda **kwargs: fake_workflow,
     )
     capability = CubeCapability(
         settings=SimpleNamespace(cube_token_ttl_seconds=300, cube_api_secret="secret"),
         client=client,
         llm=object(),
-        checkpointer=object(),
         answerer=object(),
         allowed_views={"sales"},
     )
@@ -149,7 +146,7 @@ async def test_cube_runner_preserves_structured_cube_result(monkeypatch, tmp_pat
     ]
     result = next(event for event in events if event.kind == "completed").payload
 
-    assert {key: result[key] for key in graph_result} == graph_result
+    assert {key: result[key] for key in workflow_result} == workflow_result
     assert result["evidence_pack"] is evidence_pack
     assert result["semantic_context"] == {
         "date_range": ["2026-08-01", "2026-08-31"]
@@ -163,16 +160,15 @@ async def test_cube_runner_preserves_structured_cube_result(monkeypatch, tmp_pat
 @pytest.mark.asyncio
 async def test_cube_runner_rejects_missing_principal_before_cube_access(monkeypatch):
     client = FakeCubeClient()
-    graph_builds = []
+    workflow_builds = []
     monkeypatch.setattr(
-        "app.cube.capability.build_cube_data_graph",
-        lambda **kwargs: graph_builds.append(kwargs),
+        "app.cube.capability.build_cube_data_workflow",
+        lambda **kwargs: workflow_builds.append(kwargs),
     )
     capability = CubeCapability(
         settings=SimpleNamespace(cube_token_ttl_seconds=300, cube_api_secret="secret"),
         client=client,
         llm=object(),
-        checkpointer=object(),
         answerer=object(),
         allowed_views={"sales"},
     )
@@ -187,7 +183,7 @@ async def test_cube_runner_rejects_missing_principal_before_cube_access(monkeypa
         )
 
     assert client.meta_calls == 0
-    assert graph_builds == []
+    assert workflow_builds == []
 
 
 @pytest.mark.asyncio
@@ -198,10 +194,10 @@ async def test_cube_runtime_emits_first_answer_chunk_before_cube_finishes(
     allow_finish = asyncio.Event()
     finished = asyncio.Event()
 
-    def build_fake_graph(**kwargs):
+    def build_fake_workflow(**kwargs):
         emit_text = kwargs["text_emitter"]
 
-        async def fake_invoke(state, config=None):
+        async def fake_workflow(state):
             await emit_text("第一块")
             await allow_finish.wait()
             await emit_text("第二块")
@@ -219,9 +215,12 @@ async def test_cube_runtime_emits_first_answer_chunk_before_cube_finishes(
                 ],
             }
 
-        return SimpleNamespace(ainvoke=fake_invoke)
+        return fake_workflow
 
-    monkeypatch.setattr("app.cube.capability.build_cube_data_graph", build_fake_graph)
+    monkeypatch.setattr(
+        "app.cube.capability.build_cube_data_workflow",
+        build_fake_workflow,
+    )
 
     class CubeRouter:
         def route(self, question, context, registry):
@@ -243,7 +242,6 @@ async def test_cube_runtime_emits_first_answer_chunk_before_cube_finishes(
         settings=SimpleNamespace(cube_token_ttl_seconds=300, cube_api_secret="secret"),
         client=FakeCubeClient(),
         llm=object(),
-        checkpointer=object(),
         answerer=object(),
         allowed_views={"sales"},
     )

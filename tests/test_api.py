@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import httpx
@@ -7,6 +8,7 @@ import pytest
 from app.agent.agentscope_events import event_to_sse
 from app.agent.agentscope_runtime import RuntimeEvent
 from app.api import app, sse
+from app.cube.client import CubeClientError
 
 
 def parse_sse(payload: str) -> list[tuple[str, dict]]:
@@ -38,6 +40,34 @@ class FakeRuntime:
             yield event
 
 
+class ReadinessCubeClient:
+    def __init__(self, error=None):
+        self.error = error
+        self.calls = 0
+        self.tokens = []
+
+    @contextmanager
+    def token_context(self, token):
+        self.tokens.append(token)
+        yield
+
+    async def get_meta(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return {"cubes": []}
+
+
+def readiness_capability(cube_client):
+    return SimpleNamespace(
+        client=cube_client,
+        settings=SimpleNamespace(
+            cube_api_secret="readiness-test-secret-32-bytes-long",
+            cube_token_ttl_seconds=300,
+        ),
+    )
+
+
 async def post_with_runtime(monkeypatch, runtime):
     audit = RecordingAudit()
     monkeypatch.setattr(app.state, "runtime", runtime, raising=False)
@@ -56,6 +86,50 @@ async def post_with_runtime(monkeypatch, runtime):
             json={"question": "查询区域销售额"},
         )
     return response, audit
+
+
+@pytest.mark.asyncio
+async def test_readyz_probes_cube_with_an_authorization_context(monkeypatch):
+    cube_client = ReadinessCubeClient()
+    monkeypatch.setattr(
+        app.state,
+        "cube_capability",
+        readiness_capability(cube_client),
+        raising=False,
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/readyz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "dependencies": {"cube": "ok"}}
+    assert cube_client.calls == 1
+    assert len(cube_client.tokens) == 1
+
+
+@pytest.mark.asyncio
+async def test_readyz_reports_cube_unavailable_without_leaking_details(monkeypatch):
+    cube_client = ReadinessCubeClient(
+        CubeClientError("CUBE_NETWORK_ERROR", "sensitive upstream response")
+    )
+    monkeypatch.setattr(
+        app.state,
+        "cube_capability",
+        readiness_capability(cube_client),
+        raising=False,
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "not_ready",
+        "dependencies": {"cube": "unavailable"},
+    }
+    assert "sensitive upstream response" not in response.text
 
 
 def test_sse_event_is_valid_and_keeps_chinese_text():

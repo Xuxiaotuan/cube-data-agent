@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -16,10 +16,10 @@ from app.agent.agentscope_events import encode_sse, event_to_sse
 from app.agent.agentscope_runtime import AgentScopeRuntime, RuntimeEvent
 from app.agent.skills import SkillRegistry
 from app.audit import AuditStore
-from app.auth import principal_from_request
+from app.auth import Principal, create_cube_token, principal_from_request
 from app.config import MAX_QUESTION_LENGTH, get_settings
 from app.cube.capability import CubeCapability
-from app.cube.client import CubeClient
+from app.cube.client import CubeClient, CubeClientError
 from app.llm import build_chat_model
 from app.presentation import AnswerCard
 
@@ -51,6 +51,7 @@ async def lifespan(app: FastAPI):
             app.state.runtime = AgentScopeRuntime(
                 model=chat_model,
                 cube_capability=cube_capability,
+                history_character_budget=settings.conversation_history_character_budget,
             )
             app.state.cube_capability = cube_capability
             app.state.cube_client = cube_client
@@ -77,6 +78,24 @@ async def healthz(request: Request):
         "cube_initialized": capability.catalog is not None,
         "views": sorted(capability.catalog.views) if capability.catalog else [],
     }
+
+
+@app.get("/readyz")
+async def readyz(request: Request):
+    capability = request.app.state.cube_capability
+    token = create_cube_token(capability.settings, Principal(role="admin", region=None))
+    try:
+        with capability.client.token_context(token):
+            await capability.client.get_meta()
+    except CubeClientError:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "dependencies": {"cube": "unavailable"},
+            },
+        )
+    return {"status": "ready", "dependencies": {"cube": "ok"}}
 
 
 @app.get("/config", include_in_schema=False)

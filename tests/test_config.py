@@ -14,3 +14,11 @@ def test_settings_reads_deepseek_configuration(monkeypatch):
     settings = Settings(_env_file=None)
     assert settings.deepseek_api_key == "test-key"
     assert settings.deepseek_model == "deepseek-v4-flash"
+
+
+def test_settings_reads_conversation_history_character_budget(monkeypatch):
+    monkeypatch.setenv("CONVERSATION_HISTORY_CHARACTER_BUDGET", "12")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.conversation_history_character_budget == 12

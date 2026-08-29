@@ -57,6 +57,16 @@ async def test_real_agentscope_tool_routing(case, tmp_path):
     )
 
     try:
+        for setup_question in case.get("setup", []):
+            setup_events = [
+                event
+                async for event in runtime.run_turn(
+                    setup_question,
+                    "routing-eval",
+                    {"role": "admin", "region": None},
+                )
+            ]
+            assert setup_events[-1].kind == "completed"
         events = [
             event
             async for event in runtime.run_turn(

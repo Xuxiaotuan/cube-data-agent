@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.7.17"
+          python-version: "3.11"
+          enable-cache: true
+      - name: Install locked development dependencies
+        run: uv sync --locked --extra dev
+      - name: Run offline tests
+        run: uv run --frozen pytest -m "not live_llm"
+      - name: Lint
+        run: uv run --frozen ruff check .

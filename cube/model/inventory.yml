@@ -11,6 +11,7 @@ cubes:
           ai_context:
             definition: 库存快照中的在库数量。
             use_when: [在库库存, 当前库存]
+            time_aggregation: end_of_period
       - name: stock_reserved
         sql: "{CUBE}.stock_reserved"
         type: sum
@@ -19,6 +20,7 @@ cubes:
           ai_context:
             definition: 已被订单或业务预留、不可自由使用的库存数量。
             use_when: [预留库存, 锁定库存]
+            time_aggregation: end_of_period
       - name: stock_available
         sql: "{CUBE}.stock_on_hand - {CUBE}.stock_reserved"
         type: sum
@@ -28,6 +30,7 @@ cubes:
             definition: 在库库存减去预留库存。
             use_when: [可用库存, 可售库存, 可用量]
             formula: stock_on_hand - stock_reserved
+            time_aggregation: end_of_period
     dimensions:
       - name: snapshot_date
         sql: "{CUBE}.snapshot_date"
@@ -71,7 +74,7 @@ views:
         allowed_granularities: [day, week, month]
         preferred_dimensions: [inventory.region, inventory.product_category]
         forbidden_dimensions: [inventory.product_name]
-        supported_intents: [metric_lookup, trend, breakdown]
+        supported_intents: [metric_lookup, breakdown]
         query_notes: [库存是快照数据, 不要与销售订单量混用]
     cubes:
       - join_path: inventory_facts

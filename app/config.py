@@ -4,6 +4,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MAX_QUESTION_LENGTH = 2000
+DEFAULT_CONVERSATION_HISTORY_CHARACTER_BUDGET = 8000
 
 
 class Settings(BaseSettings):
@@ -17,6 +18,12 @@ class Settings(BaseSettings):
     deepseek_base_url: str = Field(default="https://api.deepseek.com", alias="DEEPSEEK_BASE_URL")
     deepseek_model: str = Field(default="deepseek-v4-flash", alias="DEEPSEEK_MODEL")
     deepseek_thinking_mode: str = Field(default="disabled", alias="DEEPSEEK_THINKING_MODE")
+    conversation_history_character_budget: int = Field(
+        default=DEFAULT_CONVERSATION_HISTORY_CHARACTER_BUDGET,
+        alias="CONVERSATION_HISTORY_CHARACTER_BUDGET",
+        ge=0,
+        description="Maximum persisted-history text characters hydrated into each AgentScope turn.",
+    )
 
     cube_api_url: str = Field(default="http://localhost:4000/cubejs-api/v1", alias="CUBE_API_URL")
     cube_api_secret: str = Field(

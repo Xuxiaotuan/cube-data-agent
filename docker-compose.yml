@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
     environment:
       POSTGRES_DB: analytics
       POSTGRES_USER: analytics
@@ -17,7 +17,7 @@ services:
       retries: 20
 
   cube:
-    image: cubejs/cube:latest
+    image: cubejs/cube:v1.7.24@sha256:a7c31de6c0e8618169bbde808f9e2c8da9c1c0c1924803e66619b6e91c02c730
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,7 +47,7 @@ services:
       retries: 20
 
   cubestore:
-    image: cubejs/cubestore:arm64v8
+    image: ${CUBESTORE_IMAGE:-cubejs/cubestore:v1.7.11-arm64v8@sha256:cfd542dee23744c1d3f654d3822d0eb3bae893c7ec0b663633e8fbbf8746bbe2}
     environment:
       CUBESTORE_REMOTE_DIR: /cube/data
     volumes:

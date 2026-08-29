@@ -19,10 +19,10 @@ skills:
     max_dimensions: 5
   - name: inventory_analytics
     version: 0.2.0
-    description: 库存指标查询、趋势和拆分分析
+    description: 库存期末快照查询和拆分分析
     executor_type: generic_query
     allowed_views: [inventory]
-    supported_intents: [metric_lookup, trend, breakdown]
+    supported_intents: [metric_lookup, breakdown]
     default_time_dimension: inventory.snapshot_date
     default_measure: inventory.stock_available
     max_dimensions: 2

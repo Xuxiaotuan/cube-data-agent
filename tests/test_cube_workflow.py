@@ -134,8 +134,15 @@ def inventory_catalog_with_defaults():
                 "default_measure": "inventory.stock_available",
                 "default_time_dimension": "inventory.snapshot_date",
             }},
-            "measures": [{"name": "inventory.stock_available", "type": "number"}],
-            "dimensions": [{"name": "inventory.snapshot_date", "type": "time"}],
+            "measures": [{
+                "name": "inventory.stock_available",
+                "type": "number",
+                "meta": {"ai_context": {"time_aggregation": "end_of_period"}},
+            }],
+            "dimensions": [
+                {"name": "inventory.snapshot_date", "type": "time"},
+                {"name": "inventory.region", "type": "string"},
+            ],
         }],
     })
 
@@ -161,6 +168,7 @@ async def test_workflow_persists_the_resolved_cube_default_for_follow_up_turns()
         subject="inventory",
         intent="metric_lookup",
         date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+        granularity="month",
     )
     workflow = build_cube_data_workflow(
         llm=object(),
@@ -175,9 +183,87 @@ async def test_workflow_persists_the_resolved_cube_default_for_follow_up_turns()
     assert result["cube_query"]["timeDimensions"][0]["dimension"] == (
         "inventory.snapshot_date"
     )
+    assert result["cube_query"]["timeDimensions"][0]["dateRange"] == (
+        ["2026-07-31", "2026-07-31"]
+    )
+    assert "granularity" not in result["cube_query"]["timeDimensions"][0]
     assert result["semantic_context"]["metric_concept"] == (
         "inventory.stock_available"
     )
+
+
+@pytest.mark.asyncio
+async def test_workflow_removes_granularity_from_single_day_snapshot_query():
+    plan = AnalysisPlan(
+        subject="inventory",
+        intent="metric_lookup",
+        metric_concept="inventory.stock_available",
+        date_range=(date(2026, 7, 31), date(2026, 7, 31)),
+        granularity="month",
+    )
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=InventoryCubeClient(),
+        catalog=inventory_catalog_with_defaults(),
+        planner=lambda question, context: plan,
+    )
+
+    result = await workflow({"question": "查询2026年7月31日库存"})
+
+    assert "granularity" not in result["cube_query"]["timeDimensions"][0]
+
+
+@pytest.mark.asyncio
+async def test_workflow_uses_period_end_for_snapshot_breakdown():
+    plan = AnalysisPlan(
+        subject="inventory",
+        intent="breakdown",
+        metric_concept="inventory.stock_available",
+        dimension_concepts=["inventory.region"],
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=InventoryCubeClient(),
+        catalog=inventory_catalog_with_defaults(),
+        planner=lambda question, context: plan,
+    )
+
+    result = await workflow({"question": "按区域拆分2026年7月库存"})
+
+    assert result["cube_query"]["timeDimensions"][0]["dateRange"] == (
+        ["2026-07-31", "2026-07-31"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_workflow_clarifies_when_a_domain_does_not_support_the_requested_intent():
+    base = SkillRegistry.from_directory().get("inventory_analytics")
+    registry = SkillRegistry({
+        base.name: base.model_copy(
+            update={"supported_intents": ["metric_lookup", "breakdown"]},
+        ),
+    })
+    plan = AnalysisPlan(
+        subject="inventory",
+        intent="trend",
+        metric_concept="inventory.stock_available",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+        granularity="month",
+    )
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=InventoryCubeClient(),
+        catalog=inventory_catalog_with_defaults(),
+        planner=lambda question, context: plan,
+        skill_registry=registry,
+    )
+
+    result = await workflow({"question": "查询2026年7月库存趋势"})
+
+    assert result["needs_clarification"] is True
+    assert "不支持" in result["answer"]
+    assert "cube_query" not in result
 
 
 @pytest.mark.asyncio
@@ -196,6 +282,9 @@ async def test_workflow_runs_single_sales_query_without_llm_or_database():
     result = await workflow({"question": "7月销售额是多少？"})
     assert result["selected_skill"] == "sales_analytics"
     assert result["cube_query"]["measures"] == ["sales.net_revenue"]
+    assert result["cube_query"]["timeDimensions"][0]["dateRange"] == (
+        ["2026-07-01", "2026-07-31"]
+    )
     assert result["answer"].startswith("查询完成")
     assert result["evidence_pack"].semantic_context == {
         "view": "sales",

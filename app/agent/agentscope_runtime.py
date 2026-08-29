@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.session_store import SessionStore
 from app.auth import Principal
+from app.config import DEFAULT_CONVERSATION_HISTORY_CHARACTER_BUDGET
 from app.cube.client import CubeClientError
 
 RuntimeEventKind = Literal[
@@ -84,11 +85,49 @@ class AgentScopeRuntime:
         cube_capability: Any,
         session_store: SessionStore | None = None,
         agent_factory: AgentFactory | None = None,
+        history_character_budget: int = DEFAULT_CONVERSATION_HISTORY_CHARACTER_BUDGET,
     ):
         self.model = model
         self.cube_capability = cube_capability
         self.session_store = session_store or SessionStore()
         self.agent_factory = agent_factory or self._build_agent
+        self.history_character_budget = history_character_budget
+
+    @staticmethod
+    def _message_character_count(message: dict) -> int:
+        content = message.get("content")
+        if isinstance(content, str):
+            return len(content)
+        if isinstance(content, list):
+            return sum(
+                len(block["text"])
+                for block in content
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+            )
+        return 0
+
+    def _recent_history(self, messages: list[dict]) -> list[dict]:
+        selected: list[dict] = []
+        character_count = 0
+        end = len(messages)
+        while end:
+            start = end - 1
+            if (
+                messages[start].get("role") == "assistant"
+                and start > 0
+                and messages[start - 1].get("role") == "user"
+            ):
+                start -= 1
+            candidate = messages[start:end]
+            candidate_character_count = sum(
+                self._message_character_count(message) for message in candidate
+            )
+            if character_count + candidate_character_count > self.history_character_budget:
+                break
+            selected = candidate + selected
+            character_count += candidate_character_count
+            end = start
+        return selected
 
     def _build_agent(self, toolkit: Toolkit, memory: InMemoryMemory) -> AgentBase:
         model = getattr(self.model, "raw_model", self.model)
@@ -164,7 +203,7 @@ class AgentScopeRuntime:
 
             session = self.session_store.load(thread_id, principal_obj)
             memory = InMemoryMemory()
-            await memory.add([Msg.from_dict(item) for item in session.messages])
+            await memory.add([Msg.from_dict(item) for item in self._recent_history(session.messages)])
             toolkit = Toolkit()
             cube_result: dict[str, Any] | None = None
             cube_error: Exception | None = None

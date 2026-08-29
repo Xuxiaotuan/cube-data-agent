@@ -56,9 +56,18 @@ class AgentScopeChatModel:
         schema: type[BaseModel],
         messages: Sequence[Message],
     ) -> BaseModel:
+        tool_name = "generate_structured_output"
         response = await self._model(
             self._format_messages(messages),
-            structured_model=schema,
+            tools=[{
+                "type": "function",
+                "function": {
+                    "name": tool_name,
+                    "description": "Return data matching the required schema.",
+                    "parameters": schema.model_json_schema(),
+                },
+            }],
+            tool_choice=tool_name,
         )
         if hasattr(response, "__aiter__"):
             metadata = None

@@ -92,7 +92,9 @@ ai_context:
 第 2 轮：华南的数据是怎么来的？
 ```
 
-不同身份即使复用同一个 `thread_id` 也不会共享历史。发送“重置”“重新开始”或“清空上下文”只会清除当前身份在该 `thread_id` 下的对话和语义上下文；已在执行的旧请求也不能把被清除的历史写回来。单次用户问题最多 2000 个字符；模型总上下文窗口取决于 `.env` 中配置的模型与服务端。
+不同身份即使复用同一个 `thread_id` 也不会共享历史。发送“重置”“重新开始”或“清空上下文”只会清除当前身份在该 `thread_id` 下的对话和语义上下文；已在执行的旧请求也不能把被清除的历史写回来。
+
+SQLite 会保留完整的用户问题和 Agent 最终回答，但每轮只把最近的完整问答轮次送入模型，默认字符预算为 `8000`，可通过 `CONVERSATION_HISTORY_CHARACTER_BUDGET` 调整；超过预算的消息不会被截断，而是整轮移出模型上下文。单次用户问题最多 2000 个字符。字符预算是本项目的确定性保护上限，不等同于模型 Token 数；模型本身的总上下文窗口仍取决于 `.env` 中配置的模型与服务端。
 
 ## 网页输出
 
@@ -131,7 +133,7 @@ python -m app.cli smoke
 uvicorn app.api:app --reload
 ```
 
-真实 AgentScope 路由评测默认不随单测调用外部模型，需要显式执行：
+真实 AgentScope 路由评测默认不随单测调用外部模型，需要显式执行。当前评测集包含 32 个普通问答、企业数据、提示注入和多轮追问样本：
 
 ```bash
 RUN_LIVE_LLM_EVALS=1 pytest -q tests/evals/test_agentscope_routing_live.py
@@ -139,11 +141,15 @@ RUN_LIVE_LLM_EVALS=1 pytest -q tests/evals/test_agentscope_routing_live.py
 
 打开 <http://localhost:8000/>。数据问答需要 Cube/PostgreSQL；所有模型回答需要有效的 DeepSeek 配置。密钥只放在本地 `.env`，不要提交；新环境可复制 `.env.example`。
 
+Compose 默认使用固定的 ARM64 CubeStore 镜像；x86_64 环境按 `.env.example` 设置 `CUBESTORE_IMAGE`。这是因为 CubeStore 上游当前没有同时包含 AMD64 与 ARM64 的单一版本清单。Cube、CubeStore 和 PostgreSQL 均使用不可变 digest，避免 `latest` 漂移。
+
 | 服务 | 地址 |
 |---|---|
 | Web / API | `localhost:8000` |
 | Cube API | `localhost:4000` |
 | PostgreSQL | `localhost:5432` |
+
+`GET /healthz` 只检查应用进程存活；`GET /readyz` 会实际读取 Cube 元数据，Cube 不可用时返回 `503`。GitHub Actions 只运行不依赖外部模型和容器的离线测试与 Ruff，真实 DeepSeek 路由和 Cube 端到端测试仍需显式执行。
 
 ## 代码阅读顺序
 
@@ -157,7 +163,7 @@ RUN_LIVE_LLM_EVALS=1 pytest -q tests/evals/test_agentscope_routing_live.py
 
 ## 当前能力边界
 
-- 当前工具覆盖销售、库存、趋势、拆分和根因分析；根因分析会将完整选择期间与紧邻的等长日历期间对比，但并不是任意数据库问答。
+- 销售域支持指标查询、趋势、拆分、期间对比和根因分析；库存域当前只支持期末快照查询与拆分，按所选期间的期末日计算，不会累计每日快照。库存趋势需要“每个时间桶取最后快照”的独立口径，当前明确不开放。根因分析会将完整选择期间与紧邻的等长日历期间对比，但本项目并不是任意数据库问答。
 - Cube 是当前唯一企业数据入口；普通问答不调用 Cube。
 - Cube Workflow 内的业务 Skill 是受控分析 Recipe，不是顶层对话 Router。
 - 新团队能力应注册为 AgentScope Tool；复杂能力可以封装为专用 Agent 后再以 Tool/Handoff 接入。

@@ -27,10 +27,23 @@ class FakeAgentScopeModel:
         self.client = FakeAsyncClient()
         self.instances.append(self)
 
-    async def __call__(self, messages, *, structured_model=None):
-        self.calls.append((messages, structured_model))
+    async def __call__(
+        self,
+        messages,
+        *,
+        structured_model=None,
+        tools=None,
+        tool_choice=None,
+    ):
+        self.calls.append((messages, structured_model, tools, tool_choice))
         if structured_model is not None:
             return SimpleNamespace(metadata={"answer": "结构化结果"})
+        if tools is not None:
+            return SimpleNamespace(content=[{
+                "type": "tool_use",
+                "name": tool_choice,
+                "input": {"answer": "结构化结果"},
+            }])
 
         async def stream():
             yield SimpleNamespace(content=[{"type": "text", "text": "你"}])
@@ -114,19 +127,34 @@ async def test_chat_model_validates_agentscope_structured_metadata(monkeypatch):
     )
     assert result == StructuredReply(answer="结构化结果")
     backend = FakeAgentScopeModel.instances[0]
-    assert backend.calls[0] == (
-        [
-            {"role": "system", "content": "只返回结构化结果"},
-            {"role": "user", "content": "回答"},
-        ],
-        StructuredReply,
-    )
+    messages, structured_model, tools, tool_choice = backend.calls[0]
+    assert messages == [
+        {"role": "system", "content": "只返回结构化结果"},
+        {"role": "user", "content": "回答"},
+    ]
+    assert structured_model is None
+    assert tool_choice == "generate_structured_output"
+    assert tools == [{
+        "type": "function",
+        "function": {
+            "name": "generate_structured_output",
+            "description": "Return data matching the required schema.",
+            "parameters": StructuredReply.model_json_schema(),
+        },
+    }]
 
 
 @pytest.mark.asyncio
 async def test_chat_model_reads_structured_tool_use_from_stream(monkeypatch):
     class StreamingStructuredModel(FakeAgentScopeModel):
-        async def __call__(self, messages, *, structured_model=None):
+        async def __call__(
+            self,
+            messages,
+            *,
+            structured_model=None,
+            tools=None,
+            tool_choice=None,
+        ):
             async def stream():
                 yield SimpleNamespace(content=[{"type": "thinking", "thinking": "..."}])
                 yield SimpleNamespace(

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 
@@ -45,7 +46,12 @@ class SemanticIndex:
         member_aliases: dict[tuple[str, str], dict[str, str]] = {}
         for view, members in views.items():
             for member in members.values():
-                aliases = {member.name, member.name.rsplit(".", 1)[-1], *cls._context_values(member.meta)}
+                aliases = {
+                    member.name,
+                    member.name.rsplit(".", 1)[-1],
+                    *([member.description] if member.description else []),
+                    *cls._context_values(member.meta),
+                }
                 bucket = member_aliases.setdefault((view, member.kind), {})
                 for alias in aliases:
                     normalized = alias.casefold()
@@ -140,6 +146,30 @@ class SemanticCatalog:
     def member_ai_context(self, view: str, member: str) -> dict[str, Any]:
         item = self.member(view, member)
         return self._ai_context(item.meta) if item else {}
+
+    def date_range_for_measures(
+        self,
+        view: str,
+        measures: list[str],
+        requested_range: tuple[date, date] | None,
+    ) -> tuple[date, date] | None:
+        if requested_range is None:
+            return None
+        if self.measures_use_end_of_period(view, measures):
+            return (requested_range[1], requested_range[1])
+        return requested_range
+
+    def measures_use_end_of_period(self, view: str, measures: list[str]) -> bool:
+        end_of_period = [
+            self.member_ai_context(view, measure).get("time_aggregation")
+            == "end_of_period"
+            for measure in measures
+        ]
+        if any(end_of_period) and not all(end_of_period):
+            raise ValueError(
+                "cannot combine end-of-period snapshot and additive measures"
+            )
+        return bool(end_of_period) and all(end_of_period)
 
     def dimension_aliases(self, view: str) -> dict[str, list[str]]:
         members = self.views.get(view, {})

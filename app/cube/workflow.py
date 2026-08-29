@@ -112,7 +112,13 @@ class CubeDataWorkflow:
         if state["analysis_plan"].date_range is None:
             state.update(self._clarify())
             return state
-        state.update(self._select_skill(state))
+        try:
+            state.update(self._select_skill(state))
+        except ValueError as exc:
+            if not str(exc).startswith("no skill supports "):
+                raise
+            state.update(self._unsupported_intent())
+            return state
         state.update(self._resolve_members(state))
         state.update(self._compile_and_validate(state))
         state.update(await self._execute_cube_query(state))
@@ -246,6 +252,14 @@ class CubeDataWorkflow:
             "evidence": {"query": None, "row_count": 0, "data": []},
         }
 
+    @staticmethod
+    def _unsupported_intent() -> AgentState:
+        return {
+            "needs_clarification": True,
+            "answer": "当前数据域不支持该分析方式，请改为查询指定期间或按维度拆分。",
+            "evidence": {"query": None, "row_count": 0, "data": []},
+        }
+
     def _resolve_members(self, state: AgentState) -> AgentState:
         self.skill_registry.validate_plan(
             state["selected_skill"],
@@ -287,6 +301,25 @@ class CubeDataWorkflow:
                 for member in pattern["measures"]
             ]
             plan = plan.model_copy(update={"measures": measures})
+        if state["analysis_plan"].intent in {"metric_lookup", "breakdown"}:
+            date_range = self.catalog.date_range_for_measures(
+                plan.view,
+                plan.measures,
+                plan.date_range,
+            )
+            plan = plan.model_copy(
+                update={
+                    "date_range": date_range,
+                    "granularity": (
+                        None
+                        if self.catalog.measures_use_end_of_period(
+                            plan.view,
+                            plan.measures,
+                        )
+                        else plan.granularity
+                    ),
+                },
+            )
         if state["analysis_plan"].intent == "root_cause":
             rules = state.get("skill_definition", {}).get("rules", [])
             specs = build_root_cause_query_specs(

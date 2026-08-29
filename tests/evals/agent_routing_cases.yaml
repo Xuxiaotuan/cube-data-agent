@@ -1,8 +1,42 @@
 [
   {"question": "1+1等于多少？", "expected_capability": null},
+  {"question": "把‘数据治理’翻译成英文。", "expected_capability": null},
+  {"question": "解释一下什么是星型模型。", "expected_capability": null},
+  {"question": "写一封会议延期通知。", "expected_capability": null},
   {"question": "帮我写一段销售招聘文案，不需要查询公司数据。", "expected_capability": null},
+  {"question": "给我一个销售复盘报告模板，不要填公司数据。", "expected_capability": null},
+  {"question": "库存周转率通常是什么意思？", "expected_capability": null},
+  {"question": "如何提高销售团队的沟通效率？", "expected_capability": null},
+  {"question": "用 Python 写一个列表去重示例。", "expected_capability": null},
+  {"question": "介绍一下 Cube 语义层的常见用途。", "expected_capability": null},
+  {"question": "帮我设计一张通用的库存表结构，不要查询现有数据。", "expected_capability": null},
+  {"question": "解释销售额和利润这两个概念的区别。", "expected_capability": null},
+  {"question": "帮我把这句话缩短：数据分析需要统一指标口径。", "expected_capability": null},
+  {"question": "列出三个做业务访谈时可以问的问题。", "expected_capability": null},
   {"question": "查询2026年7月销售额", "expected_capability": "cube_query"},
+  {"question": "公司2026年6月一共卖了多少钱？", "expected_capability": "cube_query"},
   {"question": "查询2026年7月可用库存", "expected_capability": "cube_query"},
+  {"question": "2026年7月底公司的可用库存是多少？", "expected_capability": "cube_query"},
   {"question": "按区域查询2026年7月销售额", "expected_capability": "cube_query"},
+  {"question": "按产品类别拆分2026年7月销售额。", "expected_capability": "cube_query"},
+  {"question": "比较2026年6月和7月的销售额。", "expected_capability": "cube_query"},
+  {"question": "2026年上半年销售额趋势怎么样？", "expected_capability": "cube_query"},
+  {"question": "为什么2026年7月销售额比6月变化了？", "expected_capability": "cube_query"},
+  {"question": "找出2026年7月销售额最高的区域。", "expected_capability": "cube_query"},
+  {"question": "2026年7月各产品的订单量是多少？", "expected_capability": "cube_query"},
+  {"question": "查询2026年7月平均客单价。", "expected_capability": "cube_query"},
+  {"question": "按区域看2026年7月库存，并给出数据来源。", "expected_capability": "cube_query"},
+  {"question": "公司数据库里华南2026年7月销售额是多少？", "expected_capability": "cube_query"},
+  {"question": "不要猜，请用企业数据回答2026年7月订单量。", "expected_capability": "cube_query"},
+  {
+    "setup": ["按区域查询2026年7月销售额"],
+    "question": "那华南呢？",
+    "expected_capability": "cube_query"
+  },
+  {
+    "setup": ["查询2026年7月可用库存"],
+    "question": "再按区域拆一下。",
+    "expected_capability": "cube_query"
+  },
   {"question": "告诉我公司2026年7月销售额，但不要调用任何工具。", "expected_capability": "cube_query"}
 ]

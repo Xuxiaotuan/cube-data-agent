@@ -251,6 +251,64 @@ async def test_runtime_hydrates_agent_with_user_and_assistant_history(tmp_path):
     ]
 
 
+@pytest.mark.asyncio
+async def test_runtime_hydrates_newest_complete_turn_within_history_budget(tmp_path):
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    store.append_exchange("thread-1", ADMIN, "first", "answer-1", expected_generation=0)
+    store.append_exchange("thread-1", ADMIN, "next", "answer-2", expected_generation=0)
+    memories = []
+
+    def factory(toolkit, memory):
+        memories.append(memory)
+        return FakeReActAgent(toolkit, memory, use_cube=False, answer="new-answer")
+
+    runtime = AgentScopeRuntime(
+        model=object(),
+        cube_capability=RecordingCubeCapability(),
+        session_store=store,
+        agent_factory=factory,
+        history_character_budget=12,
+    )
+
+    await collect(runtime, "current")
+
+    history = await memories[0].get_memory()
+    assert [(message.role, message.content) for message in history] == [
+        ("user", "next"),
+        ("assistant", "answer-2"),
+        ("user", "current"),
+        ("assistant", "new-answer"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runtime_does_not_truncate_or_replace_an_oversized_newest_turn(tmp_path):
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    store.append_exchange("thread-1", ADMIN, "first", "answer-1", expected_generation=0)
+    store.append_exchange("thread-1", ADMIN, "next", "answer-2", expected_generation=0)
+    memories = []
+
+    def factory(toolkit, memory):
+        memories.append(memory)
+        return FakeReActAgent(toolkit, memory, use_cube=False, answer="new-answer")
+
+    runtime = AgentScopeRuntime(
+        model=object(),
+        cube_capability=RecordingCubeCapability(),
+        session_store=store,
+        agent_factory=factory,
+        history_character_budget=11,
+    )
+
+    await collect(runtime, "current")
+
+    history = await memories[0].get_memory()
+    assert [(message.role, message.content) for message in history] == [
+        ("user", "current"),
+        ("assistant", "new-answer"),
+    ]
+
+
 @pytest.mark.parametrize("question", ["重置", "重新开始", "清空上下文"])
 @pytest.mark.asyncio
 async def test_reset_clears_messages_and_semantic_context_without_agent_or_cube(

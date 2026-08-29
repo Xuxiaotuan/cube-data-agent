@@ -47,6 +47,30 @@ def test_catalog_resolves_inventory_snapshot_synonym():
     assert inventory.resolve_concept("inventory", "快照日期", "dimension") == "inventory.snapshot_date"
 
 
+def test_catalog_rejects_mixing_end_of_period_snapshot_and_additive_measures():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "inventory",
+            "type": "view",
+            "measures": [
+                {
+                    "name": "inventory.stock_available",
+                    "meta": {"ai_context": {"time_aggregation": "end_of_period"}},
+                },
+                {"name": "inventory.receipts"},
+            ],
+            "dimensions": [],
+        }],
+    })
+
+    with pytest.raises(ValueError, match="end-of-period snapshot"):
+        semantic.date_range_for_measures(
+            "inventory",
+            ["inventory.stock_available", "inventory.receipts"],
+            (date(2026, 7, 1), date(2026, 7, 31)),
+        )
+
+
 def test_catalog_resolves_product_category_synonym():
     assert catalog().resolve_concept("sales", "商品类目", "dimension") == "sales.product_category"
 
@@ -67,6 +91,25 @@ def test_catalog_resolves_member_alias_from_cube_ai_context():
         }],
     })
     assert semantic.resolve_concept("sales", "毛利额", "measure") == "sales.net_revenue"
+
+
+def test_catalog_resolves_member_description_returned_by_planner():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "inventory",
+            "type": "view",
+            "measures": [{
+                "name": "inventory.stock_available",
+                "description": "可用库存量",
+            }],
+            "dimensions": [],
+        }],
+    })
+
+    assert (
+        semantic.resolve_concept("inventory", "可用库存量", "measure")
+        == "inventory.stock_available"
+    )
 
 
 def test_catalog_does_not_use_python_business_alias_fallback():

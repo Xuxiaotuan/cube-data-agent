@@ -161,13 +161,41 @@ class AgentScopeRuntime:
             if isinstance(prior_semantic_context, Mapping):
                 state["semantic_context"] = dict(prior_semantic_context)
 
-            result = await runner(
-                SkillExecutionContext(
-                    state=state,
-                    config={"configurable": {"thread_id": thread_id}},
-                    capabilities=capabilities,
-                ),
-            )
+            text_queue: asyncio.Queue[str | object] = asyncio.Queue()
+            runner_finished = object()
+            streamed_text_chunks: list[str] = []
+
+            async def emit_text(text: str) -> None:
+                if not isinstance(text, str):
+                    raise TypeError("streamed text chunks must be strings")
+                streamed_text_chunks.append(text)
+                await text_queue.put(text)
+
+            async def execute_runner() -> dict[str, Any]:
+                try:
+                    return await runner(
+                        SkillExecutionContext(
+                            state=state,
+                            config={"configurable": {"thread_id": thread_id}},
+                            capabilities=capabilities,
+                            emit_text=emit_text,
+                        ),
+                    )
+                finally:
+                    await text_queue.put(runner_finished)
+
+            runner_task = asyncio.create_task(execute_runner())
+            try:
+                while True:
+                    streamed = await text_queue.get()
+                    if streamed is runner_finished:
+                        break
+                    yield RuntimeEvent("text_delta", {"text": streamed})
+                result = await runner_task
+            finally:
+                if not runner_task.done():
+                    runner_task.cancel()
+                    await asyncio.gather(runner_task, return_exceptions=True)
             if not isinstance(result, dict):
                 raise TypeError("skill runner must return a dictionary")
 
@@ -183,6 +211,11 @@ class AgentScopeRuntime:
                 structured_updates["semantic_context"] = dict(semantic_context)
 
             text_chunks = self._text_chunks(result)
+            if streamed_text_chunks and text_chunks:
+                streamed_prefix = text_chunks[: len(streamed_text_chunks)]
+                if streamed_prefix != streamed_text_chunks:
+                    raise TypeError("text_chunks must preserve streamed chunk order")
+                text_chunks = text_chunks[len(streamed_text_chunks) :]
             evidence_event = (
                 RuntimeEvent("evidence", {"evidence_pack": result["evidence_pack"]})
                 if "evidence_pack" in result
@@ -194,6 +227,8 @@ class AgentScopeRuntime:
                 **result,
             }
             self.session_store.merge_structured(thread_id, structured_updates)
+            for chunk in text_chunks:
+                yield RuntimeEvent("text_delta", {"text": chunk})
             yield self._trace(
                 "runner",
                 "completed",
@@ -202,8 +237,6 @@ class AgentScopeRuntime:
             )
             active_step = None
 
-            for chunk in text_chunks:
-                yield RuntimeEvent("text_delta", {"text": chunk})
             if evidence_event is not None:
                 yield evidence_event
             yield RuntimeEvent("completed", completed_payload)

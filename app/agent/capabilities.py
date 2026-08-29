@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -7,6 +8,7 @@ from app.state import AgentState
 
 
 RuntimeConfig = Mapping[str, Any]
+TextEmitter = Callable[[str], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -14,6 +16,7 @@ class SkillExecutionContext:
     state: AgentState
     config: RuntimeConfig
     capabilities: Mapping[str, Any]
+    emit_text: TextEmitter | None = None
 
 
 class CapabilityRegistry:

@@ -2,13 +2,17 @@
 
 ## Delivered
 
-- General chat now records the actual non-empty chunks produced by the existing
-  DeepSeek/LangChain model adapter and returns them as `text_chunks` alongside
-  the final `answer`. The runtime forwards those chunks unchanged; it does not
-  split the assembled answer.
-- The shared streaming helper accepts a synchronous chunk observer while
+- General chat now forwards each actual non-empty chunk produced by the
+  existing DeepSeek/LangChain model adapter through the runtime's async text
+  emitter as it arrives, while still returning `text_chunks` and the final
+  `answer`. The runtime does not split or wait to replay the assembled answer.
+- The shared streaming helper accepts an asynchronous chunk observer while
   preserving its existing LangChain custom-event dispatch, so the current API
   behavior remains intact until Task 5 replaces the transport.
+- The runtime executes a runner concurrently with its text-event queue. It
+  yields each `text_delta` immediately, suppresses duplicate replay from the
+  runner's final `text_chunks`, and only emits runner-completed trace and the
+  terminal `completed` event after the runner returns.
 - Added a project-owned `build_cube_runner()` that reads the runtime-injected
   `cube_query` capability, validates the request principal before any Cube
   access, and invokes the existing `CubeCapability` with the unchanged state
@@ -23,9 +27,15 @@
 - RED: `tests/test_general_chat.py` failed because the real runner did not
   return `text_chunks`; `tests/test_cube_capability.py` failed to import the
   not-yet-implemented Cube runner.
-- Focused runner/runtime suite: 25 passed.
+- Review RED: a blocking fake model yielded its first chunk and then waited,
+  while the runtime timed out without exposing a `text_delta`; this proved the
+  original runner await buffered the whole answer.
+- Review GREEN: the blocking model test observes the first `text_delta` before
+  model completion, then verifies both chunks precede runner completion and
+  the terminal `completed` event.
+- Focused runner/runtime suite after review fix: 29 passed.
 - Agent and Cube suite: 84 passed.
-- Full suite: `conda run -n xxt pytest -q` — 115 passed.
+- Full suite: `conda run -n xxt pytest -q` — 116 passed.
 - `conda run -n xxt ruff check .` — passed.
 - `git diff --check` — passed.
 
@@ -38,7 +48,6 @@ the short JWT fixture-key warning; neither affects the assertions.
   retains LangChain model/config annotations. This is the intentional staged
   boundary until Task 6 removes orchestration dependencies; Task 4 did not
   duplicate or migrate Cube business logic.
-- AgentScope runtime events are emitted from the runner's returned original
-  chunk list. Task 5 still owns replacing the API's LangGraph event transport
-  with AgentScope runtime events.
+- Task 5 still owns replacing the API's LangGraph event transport with these
+  now-live AgentScope runtime events.
 - API wiring remains unchanged in this task, as required by the Task 4 scope.

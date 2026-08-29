@@ -19,11 +19,17 @@ def build_general_chat_runner(llm: BaseChatModel):
             ("human", state["question"]),
         ]
         text_chunks: list[str] = []
+
+        async def emit_text(text: str) -> None:
+            text_chunks.append(text)
+            if context.emit_text is not None:
+                await context.emit_text(text)
+
         content = await stream_llm_text(
             llm,
             messages,
             config=context.config,
-            on_text=text_chunks.append,
+            on_text=emit_text,
         )
         return {
             "answer": content,

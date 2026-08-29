@@ -101,6 +101,8 @@ class CubeDataWorkflow:
     async def __call__(self, initial_state: AgentState) -> AgentState:
         state: AgentState = dict(initial_state)
         state.update(self._classify_turn(state))
+        if state["turn_operation"].kind == "reset":
+            return self._reset(state)
         state.update(await self._understand_question(state))
         state.update(self._apply_turn_operation(state))
         if state["analysis_plan"].date_range is None:
@@ -130,6 +132,31 @@ class CubeDataWorkflow:
                 member=operation.field,
                 values=operation.values,
             ),
+        }
+
+    @staticmethod
+    def _reset(state: AgentState) -> AgentState:
+        preserved = {
+            key: state[key]
+            for key in (
+                "question",
+                "request_principal",
+                "route_type",
+                "team_skill",
+                "route_confidence",
+                "route_reason",
+                "turn_operation",
+                "turn_patch",
+            )
+            if key in state
+        }
+        return {
+            **preserved,
+            "semantic_context": {},
+            "semantic_frame": None,
+            "needs_clarification": True,
+            "answer": "已清空当前分析上下文。请提供新的分析问题和时间范围。",
+            "evidence": {"query": None, "row_count": 0, "data": []},
         }
 
     async def _understand_question(self, state: AgentState) -> AgentState:
@@ -163,8 +190,6 @@ class CubeDataWorkflow:
         plan = state["analysis_plan"]
         if operation is None or operation.kind in {"new_query", "clarify"}:
             return {}
-        if operation.kind == "reset":
-            return {"semantic_context": {}, "semantic_frame": None}
         if operation.intent == "root_cause":
             plan = plan.model_copy(update={"intent": "root_cause"})
         if operation.kind == "replace_filter" and operation.field:

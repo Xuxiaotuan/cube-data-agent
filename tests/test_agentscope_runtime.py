@@ -7,8 +7,11 @@ import pytest
 
 from app.agent.capabilities import CapabilityRegistry
 from app.agent.agentscope_runtime import AgentScopeRuntime, RuntimeEvent
+from app.agent.agentscope_messages import UserTurn
 from app.agent.session_store import SessionStore
+from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClientError
+from app.cube.workflow import build_cube_data_workflow
 
 
 class FakeRouter:
@@ -193,6 +196,82 @@ async def test_follow_up_reads_and_merges_current_structured_context(tmp_path):
         "pending_clarification": False,
         "semantic_context": {"date_range": ["2026-08-01", "2026-08-31"]},
     }
+
+
+@pytest.mark.parametrize("question", ["重置", "重新开始", "清空上下文"])
+@pytest.mark.asyncio
+async def test_reset_short_circuits_cube_workflow_and_clears_session_context(
+    tmp_path,
+    question,
+):
+    class NeverCalledCubeClient:
+        async def load(self, query):
+            raise AssertionError("reset must not execute a Cube query")
+
+    def never_called_planner(question, context):
+        raise AssertionError("reset must not build a plan from prior context")
+
+    catalog = SemanticCatalog.from_meta(
+        {
+            "cubes": [
+                {
+                    "name": "sales",
+                    "type": "view",
+                    "measures": [{"name": "sales.net_revenue", "meta": {}}],
+                    "dimensions": [{"name": "sales.order_date", "meta": {}}],
+                }
+            ]
+        }
+    )
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=NeverCalledCubeClient(),
+        catalog=catalog,
+        planner=never_called_planner,
+    )
+
+    async def cube_data(context):
+        return await workflow(context.state)
+
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    store.append_user_turn(
+        "thread-1",
+        UserTurn(
+            question="查询八月销售额",
+            principal={"role": "analyst", "region": "east"},
+        ),
+    )
+    store.merge_structured(
+        "thread-1",
+        {
+            "last_skill": "cube_data",
+            "semantic_context": {
+                "view": "sales",
+                "metric_concept": "销售额",
+                "date_range": ["2026-08-01", "2026-08-31"],
+            },
+        },
+    )
+    runtime = AgentScopeRuntime(
+        router=FakeRouter("cube_data"),
+        team_registry=FakeTeamRegistry(),
+        skill_runners={"cube_data": cube_data},
+        capability_registry=CapabilityRegistry({"cube_query": object()}),
+        session_store=store,
+    )
+
+    events = await collect(runtime, question)
+
+    completed_events = [event for event in events if event.kind == "completed"]
+    assert completed_events, events
+    completed = completed_events[0]
+    assert completed.payload["semantic_context"] == {}
+    assert completed.payload["needs_clarification"] is True
+    assert "已清空" in completed.payload["answer"]
+    assert "analysis_plan" not in completed.payload
+    assert "cube_query" not in completed.payload
+    assert "2026-08-01" not in str(completed.payload)
+    assert store.load("thread-1").structured["semantic_context"] == {}
 
 
 @pytest.mark.asyncio

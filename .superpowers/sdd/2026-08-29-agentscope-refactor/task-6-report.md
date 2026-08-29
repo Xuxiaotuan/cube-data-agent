@@ -47,12 +47,18 @@
 - A Cube execution failure test confirms the workflow propagates the original
   failure before answer composition, allowing `AgentScopeRuntime` to retain
   its established public `failed` event semantics.
+- Reset follow-up RED: all three documented reset phrases ended in the
+  runtime's `failed` event because the planner was still called with the old
+  semantic context. GREEN: reset now short-circuits immediately after turn
+  classification, returns an explicit cleared-context response without an
+  `analysis_plan` or Cube query, and persists an empty `semantic_context` in
+  the real SQLite `SessionStore` integration test.
 
 ## Verification
 
 - `rg -n "langgraph|langchain|StateGraph|RunnableConfig|astream_events" app tests pyproject.toml`
   — no matches.
-- `conda run -n xxt pytest -q` — passed; 116 tests collected, zero failures.
+- `conda run -n xxt pytest -q` — passed; 119 tests collected, zero failures.
 - `conda run -n xxt ruff check .` — passed.
 - `node --check app/static/app.js` — passed.
 - `git diff --check` — passed.
@@ -64,8 +70,9 @@ the short JWT fixture-key warning; neither changes assertion results.
 
 - `5f0a3cd refactor: replace Cube graph with Python workflow`
 - `d8764b1 refactor: replace LangChain model adapters`
-- The obsolete-module/dependency cleanup and this report are included in the
-  Task 6 cleanup commit.
+- `34b1c93 refactor: remove LangGraph orchestration`
+- The reset short-circuit regression fix and this report update are included
+  in the subsequent Task 6 fix commit.
 
 `evidence_incomplete`: verification used fakes and in-process API tests; it did
 not call a live DeepSeek endpoint, Cube API, or PostgreSQL instance. The model

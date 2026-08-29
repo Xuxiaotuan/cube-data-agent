@@ -32,6 +32,9 @@ def user_turn_from_msg(message: Msg) -> UserTurn:
     if message.role != "user" or not isinstance(message.content, str):
         raise ValueError("Expected a text user message")
 
+    if not isinstance(message.metadata, dict):
+        raise ValueError("Expected principal metadata")
+
     principal = message.metadata.get("principal", {})
     if not isinstance(principal, dict):
         raise ValueError("Expected principal metadata")

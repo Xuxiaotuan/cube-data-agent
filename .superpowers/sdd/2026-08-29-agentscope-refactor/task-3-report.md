@@ -20,6 +20,10 @@
   behavior.
 - Extended runtime tests for capability isolation, event ordering, failure
   handling, and isolated SQLite session state.
+- Review follow-up: runner lookup, result validation, structured-session
+  writes, text-chunk validation, and evidence/completed payload preparation
+  now all remain inside the runner trace boundary. Any failure in those steps
+  emits `runner: failed` and never emits `runner: completed` first.
 
 ## Verification
 
@@ -28,7 +32,7 @@
   still the explicit stub.
 - Focused regression: runtime, messages, capabilities, router, Team Skill
   registry, and legacy orchestrator tests — 23 passed.
-- Full suite: `conda run -n xxt pytest -q` — 101 passed.
+- Full suite: `conda run -n xxt pytest -q` — 104 passed.
 - `conda run -n xxt ruff check .` — passed.
 - `git diff --check` — passed.
 

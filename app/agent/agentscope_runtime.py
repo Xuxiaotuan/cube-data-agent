@@ -121,11 +121,6 @@ class AgentScopeRuntime:
             if not skill_name:
                 raise ValueError("skill route requires skill_name")
             skill = self.team_registry.get(skill_name)
-            try:
-                runner = self.skill_runners[skill.runner]
-            except KeyError as exc:
-                raise ValueError(f"no runner registered for team skill: {skill_name}") from exc
-
             active_step = "runner"
             yield RuntimeEvent("status", {"message": f"正在执行 Skill：{skill_name}"})
             yield self._trace(
@@ -134,6 +129,10 @@ class AgentScopeRuntime:
                 f"正在执行 Skill：{skill_name}",
                 input_data={"skill_name": skill_name},
             )
+            try:
+                runner = self.skill_runners[skill.runner]
+            except KeyError as exc:
+                raise ValueError(f"no runner registered for team skill: {skill_name}") from exc
             capabilities = (
                 self.capability_registry.resolve(list(skill.capabilities))
                 if self.capability_registry is not None
@@ -161,14 +160,6 @@ class AgentScopeRuntime:
             if not isinstance(result, dict):
                 raise TypeError("skill runner must return a dictionary")
 
-            yield self._trace(
-                "runner",
-                "completed",
-                f"Skill 已完成：{skill_name}",
-                output={"result_fields": sorted(result)},
-            )
-            active_step = None
-
             semantic_context = result.get("semantic_context")
             if semantic_context is None:
                 structured = dict(prior.structured)
@@ -178,19 +169,30 @@ class AgentScopeRuntime:
                 raise TypeError("semantic_context must be a mapping")
             self.session_store.replace_structured(thread_id, structured)
 
-            for chunk in self._text_chunks(result):
-                yield RuntimeEvent("text_delta", {"text": chunk})
-            if "evidence_pack" in result:
-                yield RuntimeEvent("evidence", {"evidence_pack": result["evidence_pack"]})
-
-            yield RuntimeEvent(
-                "completed",
-                {
-                    "team_skill": skill_name,
-                    "capabilities_used": list(skill.capabilities),
-                    **result,
-                },
+            text_chunks = self._text_chunks(result)
+            evidence_event = (
+                RuntimeEvent("evidence", {"evidence_pack": result["evidence_pack"]})
+                if "evidence_pack" in result
+                else None
             )
+            completed_payload = {
+                "team_skill": skill_name,
+                "capabilities_used": list(skill.capabilities),
+                **result,
+            }
+            yield self._trace(
+                "runner",
+                "completed",
+                f"Skill 已完成：{skill_name}",
+                output={"result_fields": sorted(result)},
+            )
+            active_step = None
+
+            for chunk in text_chunks:
+                yield RuntimeEvent("text_delta", {"text": chunk})
+            if evidence_event is not None:
+                yield evidence_event
+            yield RuntimeEvent("completed", completed_payload)
         except Exception as exc:
             if active_step is not None:
                 yield self._trace(active_step, "failed", f"{active_step} 执行失败")

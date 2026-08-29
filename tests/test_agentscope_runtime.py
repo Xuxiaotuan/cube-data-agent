@@ -145,6 +145,69 @@ async def test_runner_failure_emits_trace_then_failed_without_completed(tmp_path
     assert all(event.kind != "completed" for event in events)
 
 
+@pytest.mark.parametrize(
+    ("runner_result", "message"),
+    [
+        ({"answer": "invalid", "semantic_context": "not-a-mapping"}, "semantic_context must be a mapping"),
+        ({"answer": "invalid", "text_chunks": ["valid", 1]}, "text_chunks must be a list of strings"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_runner_postprocessing_failure_replaces_completed_trace_with_failed(
+    tmp_path,
+    runner_result,
+    message,
+):
+    async def invalid_result(context):
+        return runner_result
+
+    runtime = AgentScopeRuntime(
+        router=FakeRouter("general_chat"),
+        team_registry=FakeTeamRegistry(),
+        skill_runners={"general_chat": invalid_result},
+        session_store=SessionStore(tmp_path / "sessions.sqlite"),
+    )
+
+    events = await collect(runtime, "你好")
+
+    runner_trace_statuses = [
+        event.payload["step"]["status"]
+        for event in events
+        if event.kind == "trace" and event.payload["step"]["id"] == "runner"
+    ]
+    assert runner_trace_statuses == ["started", "failed"]
+    assert events[-1] == RuntimeEvent(
+        kind="failed",
+        payload={"code": "RUNTIME_ERROR", "message": message},
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_runner_emits_runner_failed_trace(tmp_path):
+    runtime = AgentScopeRuntime(
+        router=FakeRouter("general_chat"),
+        team_registry=FakeTeamRegistry(),
+        skill_runners={},
+        session_store=SessionStore(tmp_path / "sessions.sqlite"),
+    )
+
+    events = await collect(runtime, "你好")
+
+    runner_trace_statuses = [
+        event.payload["step"]["status"]
+        for event in events
+        if event.kind == "trace" and event.payload["step"]["id"] == "runner"
+    ]
+    assert runner_trace_statuses == ["started", "failed"]
+    assert events[-1] == RuntimeEvent(
+        kind="failed",
+        payload={
+            "code": "RUNTIME_ERROR",
+            "message": "no runner registered for team skill: general_chat",
+        },
+    )
+
+
 def test_runtime_event_has_stable_kind_and_payload_shape():
     event = RuntimeEvent(kind="text_delta", payload={"text": "片段"})
     assert event.kind == "text_delta"

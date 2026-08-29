@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from threading import get_ident
 from typing import Any
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from app.agent.capabilities import CapabilityRegistry
 from app.agent.agentscope_runtime import AgentScopeRuntime, RuntimeEvent
 from app.agent.session_store import SessionStore
+from app.cube.client import CubeClientError
 
 
 class FakeRouter:
@@ -35,7 +37,21 @@ class TrackingCapabilityRegistry(CapabilityRegistry):
 
 
 async def collect(runtime: AgentScopeRuntime, question: str, thread_id: str = "thread-1"):
-    return [event async for event in runtime.run_turn(question, thread_id, {"role": "analyst", "region": "east"})]
+    return await collect_with_principal(
+        runtime,
+        question,
+        {"role": "analyst", "region": "east"},
+        thread_id,
+    )
+
+
+async def collect_with_principal(
+    runtime: AgentScopeRuntime,
+    question: str,
+    principal: dict[str, str | None],
+    thread_id: str = "thread-1",
+):
+    return [event async for event in runtime.run_turn(question, thread_id, principal)]
 
 
 @pytest.mark.asyncio
@@ -105,11 +121,13 @@ async def test_cube_question_routes_to_cube_runner_and_exposes_structured_query(
 
 @pytest.mark.asyncio
 async def test_runtime_memory_keeps_user_questions_and_structured_context_but_not_answer(tmp_path):
+    router = FakeRouter("general_chat")
+
     async def general_chat(context):
         return {"answer": "这是 AI 的回答，不应成为下一轮用户事实", "semantic_context": {"date_range": ["2026-08-01", "2026-08-31"]}}
 
     runtime = AgentScopeRuntime(
-        router=FakeRouter("general_chat"),
+        router=router,
         team_registry=FakeTeamRegistry(),
         skill_runners={"general_chat": general_chat},
         session_store=SessionStore(tmp_path / "sessions.sqlite"),
@@ -118,8 +136,88 @@ async def test_runtime_memory_keeps_user_questions_and_structured_context_but_no
     session = runtime.session_store.load("thread-1")
 
     assert session.messages == ["八月数据"]
-    assert session.structured == {"date_range": ["2026-08-01", "2026-08-31"]}
+    assert session.structured == {
+        "request_principal": {"role": "analyst", "region": "east"},
+        "last_question": "八月数据",
+        "last_skill": "general_chat",
+        "pending_clarification": False,
+        "semantic_context": {"date_range": ["2026-08-01", "2026-08-31"]},
+    }
+    assert router.calls[0]["context"]["request_principal"] == {
+        "role": "analyst",
+        "region": "east",
+    }
     assert "这是 AI 的回答，不应成为下一轮用户事实" not in session.messages
+
+
+@pytest.mark.asyncio
+async def test_follow_up_reads_and_merges_current_structured_context(tmp_path):
+    router = FakeRouter("general_chat")
+    runner_calls: list[Any] = []
+
+    async def general_chat(context):
+        runner_calls.append(context)
+        if len(runner_calls) == 1:
+            return {
+                "answer": "请补充",
+                "needs_clarification": True,
+                "semantic_context": {"date_range": ["2026-08-01", "2026-08-31"]},
+            }
+        return {"answer": "已完成"}
+
+    runtime = AgentScopeRuntime(
+        router=router,
+        team_registry=FakeTeamRegistry(),
+        skill_runners={"general_chat": general_chat},
+        session_store=SessionStore(tmp_path / "sessions.sqlite"),
+    )
+    await collect(runtime, "八月数据")
+    second_principal = {"role": "manager", "region": "west"}
+    await collect_with_principal(runtime, "改成九月", second_principal)
+
+    assert router.calls[1]["context"] == {
+        "messages": ["八月数据"],
+        "request_principal": second_principal,
+        "last_question": "八月数据",
+        "last_skill": "general_chat",
+        "pending_clarification": True,
+        "semantic_context": {"date_range": ["2026-08-01", "2026-08-31"]},
+    }
+    assert runner_calls[1].state["semantic_context"] == {
+        "date_range": ["2026-08-01", "2026-08-31"],
+    }
+    assert runtime.session_store.load("thread-1").structured == {
+        "request_principal": second_principal,
+        "last_question": "改成九月",
+        "last_skill": "general_chat",
+        "pending_clarification": False,
+        "semantic_context": {"date_range": ["2026-08-01", "2026-08-31"]},
+    }
+
+
+@pytest.mark.asyncio
+async def test_sync_router_runs_off_the_event_loop_thread(tmp_path):
+    class ThreadRecordingRouter(FakeRouter):
+        def route(self, question, context, registry):
+            self.thread_id = get_ident()
+            return super().route(question, context, registry)
+
+    router = ThreadRecordingRouter("general_chat")
+
+    async def general_chat(context):
+        return {"answer": "ok"}
+
+    event_loop_thread = get_ident()
+    runtime = AgentScopeRuntime(
+        router=router,
+        team_registry=FakeTeamRegistry(),
+        skill_runners={"general_chat": general_chat},
+        session_store=SessionStore(tmp_path / "sessions.sqlite"),
+    )
+
+    await collect(runtime, "你好")
+
+    assert router.thread_id != event_loop_thread
 
 
 @pytest.mark.asyncio
@@ -140,23 +238,25 @@ async def test_runner_failure_emits_trace_then_failed_without_completed(tmp_path
     assert events[-2].payload["step"]["status"] == "failed"
     assert events[-1] == RuntimeEvent(
         kind="failed",
-        payload={"code": "RUNTIME_ERROR", "message": "runner unavailable"},
+        payload={"code": "RUNTIME_ERROR", "message": "运行时发生错误，请稍后重试。"},
     )
+    assert runtime.session_store.load("thread-1").structured == {
+        "request_principal": {"role": "analyst", "region": "east"},
+    }
     assert all(event.kind != "completed" for event in events)
 
 
 @pytest.mark.parametrize(
-    ("runner_result", "message"),
+    "runner_result",
     [
-        ({"answer": "invalid", "semantic_context": "not-a-mapping"}, "semantic_context must be a mapping"),
-        ({"answer": "invalid", "text_chunks": ["valid", 1]}, "text_chunks must be a list of strings"),
+        {"answer": "invalid", "semantic_context": "not-a-mapping"},
+        {"answer": "invalid", "text_chunks": ["valid", 1]},
     ],
 )
 @pytest.mark.asyncio
 async def test_runner_postprocessing_failure_replaces_completed_trace_with_failed(
     tmp_path,
     runner_result,
-    message,
 ):
     async def invalid_result(context):
         return runner_result
@@ -178,8 +278,11 @@ async def test_runner_postprocessing_failure_replaces_completed_trace_with_faile
     assert runner_trace_statuses == ["started", "failed"]
     assert events[-1] == RuntimeEvent(
         kind="failed",
-        payload={"code": "RUNTIME_ERROR", "message": message},
+        payload={"code": "RUNTIME_ERROR", "message": "运行时发生错误，请稍后重试。"},
     )
+    assert runtime.session_store.load("thread-1").structured == {
+        "request_principal": {"role": "analyst", "region": "east"},
+    }
 
 
 @pytest.mark.asyncio
@@ -202,10 +305,73 @@ async def test_missing_runner_emits_runner_failed_trace(tmp_path):
     assert events[-1] == RuntimeEvent(
         kind="failed",
         payload={
-            "code": "RUNTIME_ERROR",
-            "message": "no runner registered for team skill: general_chat",
+            "code": "INVALID_REQUEST",
+            "message": "请求无法处理，请检查输入或运行配置。",
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_declared_capability_requires_registry(tmp_path):
+    runner_calls: list[Any] = []
+
+    async def cube_data(context):
+        runner_calls.append(context)
+        return {"answer": "must not run"}
+
+    runtime = AgentScopeRuntime(
+        router=FakeRouter("cube_data"),
+        team_registry=FakeTeamRegistry(),
+        skill_runners={"cube_data": cube_data},
+        session_store=SessionStore(tmp_path / "sessions.sqlite"),
+    )
+
+    events = await collect(runtime, "查询销售额")
+
+    assert runner_calls == []
+    assert events[-2].payload["step"]["status"] == "failed"
+    assert events[-1] == RuntimeEvent(
+        kind="failed",
+        payload={
+            "code": "INVALID_REQUEST",
+            "message": "请求无法处理，请检查输入或运行配置。",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("exception", "expected"),
+    [
+        (
+            CubeClientError("CUBE_TIMEOUT", "database password=secret"),
+            {"code": "CUBE_TIMEOUT", "message": "数据服务暂时不可用，请稍后重试。"},
+        ),
+        (
+            ValueError("api key=secret"),
+            {"code": "INVALID_REQUEST", "message": "请求无法处理，请检查输入或运行配置。"},
+        ),
+        (
+            RuntimeError("token=secret"),
+            {"code": "RUNTIME_ERROR", "message": "运行时发生错误，请稍后重试。"},
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_failures_use_safe_public_error_messages(tmp_path, exception, expected):
+    async def broken_runner(context):
+        raise exception
+
+    runtime = AgentScopeRuntime(
+        router=FakeRouter("general_chat"),
+        team_registry=FakeTeamRegistry(),
+        skill_runners={"general_chat": broken_runner},
+        session_store=SessionStore(tmp_path / "sessions.sqlite"),
+    )
+
+    events = await collect(runtime, "你好")
+
+    assert events[-1] == RuntimeEvent(kind="failed", payload=expected)
+    assert "secret" not in events[-1].payload["message"]
 
 
 def test_runtime_event_has_stable_kind_and_payload_shape():

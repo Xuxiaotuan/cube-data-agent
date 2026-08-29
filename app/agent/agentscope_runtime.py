@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -14,6 +15,7 @@ from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
 from app.agent.router import RouteDecision
 from app.agent.session_store import SessionStore
 from app.agent.team_skills import TeamSkillRegistry
+from app.cube.client import CubeClientError
 
 
 RuntimeEventKind = Literal[
@@ -45,9 +47,13 @@ class _SkillRoutingAgent(AgentBase):
         if message.role != "user" or not isinstance(message.content, str):
             raise ValueError("routing agent requires a text user message")
 
-        decision = RouteDecision.model_validate(
-            self._router.route(message.content, context, self._registry)
+        route_result = await asyncio.to_thread(
+            self._router.route,
+            message.content,
+            context,
+            self._registry,
         )
+        decision = RouteDecision.model_validate(route_result)
         if decision.route_type == "skill":
             if not decision.skill_name:
                 raise ValueError("skill route requires skill_name")
@@ -88,9 +94,9 @@ class AgentScopeRuntime:
             prior = self.session_store.load(thread_id)
             turn = UserTurn(question=question, principal=dict(principal))
             user_message = user_turn_to_msg(turn)
-            self.session_store.append_user_turn(thread_id, turn)
+            current = self.session_store.append_user_turn(thread_id, turn)
 
-            route_context = {"messages": list(prior.messages), **prior.structured}
+            route_context = {"messages": list(prior.messages), **current.structured}
             active_step = "route"
             yield RuntimeEvent("status", {"message": "正在选择团队 Skill"})
             yield self._trace("route", "started", "正在选择团队 Skill")
@@ -112,7 +118,13 @@ class AgentScopeRuntime:
                     "answer": "我暂时无法判断应该使用哪个团队能力，请补充你的目标。",
                     "needs_clarification": True,
                 }
-                self.session_store.replace_structured(thread_id, dict(prior.structured))
+                self.session_store.merge_structured(
+                    thread_id,
+                    {
+                        "last_question": question,
+                        "pending_clarification": True,
+                    },
+                )
                 yield RuntimeEvent("text_delta", {"text": payload["answer"]})
                 yield RuntimeEvent("completed", payload)
                 return
@@ -133,11 +145,9 @@ class AgentScopeRuntime:
                 runner = self.skill_runners[skill.runner]
             except KeyError as exc:
                 raise ValueError(f"no runner registered for team skill: {skill_name}") from exc
-            capabilities = (
-                self.capability_registry.resolve(list(skill.capabilities))
-                if self.capability_registry is not None
-                else {}
-            )
+            if skill.capabilities and self.capability_registry is None:
+                raise ValueError(f"capability registry required for team skill: {skill_name}")
+            capabilities = self.capability_registry.resolve(list(skill.capabilities)) if self.capability_registry else {}
             state: dict[str, Any] = {
                 "question": question,
                 "request_principal": dict(principal),
@@ -147,8 +157,9 @@ class AgentScopeRuntime:
                 "route_reason": decision.reason,
                 "conversation_context": route_context,
             }
-            if prior.structured:
-                state["semantic_context"] = dict(prior.structured)
+            prior_semantic_context = current.structured.get("semantic_context")
+            if isinstance(prior_semantic_context, Mapping):
+                state["semantic_context"] = dict(prior_semantic_context)
 
             result = await runner(
                 SkillExecutionContext(
@@ -161,13 +172,15 @@ class AgentScopeRuntime:
                 raise TypeError("skill runner must return a dictionary")
 
             semantic_context = result.get("semantic_context")
-            if semantic_context is None:
-                structured = dict(prior.structured)
-            elif isinstance(semantic_context, Mapping):
-                structured = dict(semantic_context)
-            else:
+            if semantic_context is not None and not isinstance(semantic_context, Mapping):
                 raise TypeError("semantic_context must be a mapping")
-            self.session_store.replace_structured(thread_id, structured)
+            structured_updates: dict[str, object] = {
+                "last_question": question,
+                "last_skill": skill_name,
+                "pending_clarification": bool(result.get("needs_clarification")),
+            }
+            if semantic_context is not None:
+                structured_updates["semantic_context"] = dict(semantic_context)
 
             text_chunks = self._text_chunks(result)
             evidence_event = (
@@ -180,6 +193,7 @@ class AgentScopeRuntime:
                 "capabilities_used": list(skill.capabilities),
                 **result,
             }
+            self.session_store.merge_structured(thread_id, structured_updates)
             yield self._trace(
                 "runner",
                 "completed",
@@ -198,7 +212,7 @@ class AgentScopeRuntime:
                 yield self._trace(active_step, "failed", f"{active_step} 执行失败")
             yield RuntimeEvent(
                 "failed",
-                {"code": "RUNTIME_ERROR", "message": str(exc)},
+                self._public_error(exc),
             )
 
     @staticmethod
@@ -214,6 +228,14 @@ class AgentScopeRuntime:
         if not isinstance(chunks, list) or not all(isinstance(chunk, str) for chunk in chunks):
             raise TypeError("text_chunks must be a list of strings")
         return chunks
+
+    @staticmethod
+    def _public_error(exc: Exception) -> dict[str, str]:
+        if isinstance(exc, CubeClientError):
+            return {"code": exc.code, "message": "数据服务暂时不可用，请稍后重试。"}
+        if isinstance(exc, ValueError):
+            return {"code": "INVALID_REQUEST", "message": "请求无法处理，请检查输入或运行配置。"}
+        return {"code": "RUNTIME_ERROR", "message": "运行时发生错误，请稍后重试。"}
 
     @staticmethod
     def _trace(

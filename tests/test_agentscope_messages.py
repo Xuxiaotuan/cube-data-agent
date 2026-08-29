@@ -60,6 +60,25 @@ def test_session_store_creates_missing_database_parent_directory(tmp_path):
     assert path.exists()
 
 
+def test_session_store_merges_structured_updates_with_current_context(tmp_path):
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    store.append_user_turn(
+        "thread-1",
+        UserTurn(question="八月数据", principal={"role": "analyst", "region": "east"}),
+    )
+
+    session = store.merge_structured(
+        "thread-1",
+        {"last_question": "八月数据", "last_skill": "cube_data"},
+    )
+
+    assert session.structured == {
+        "request_principal": {"role": "analyst", "region": "east"},
+        "last_question": "八月数据",
+        "last_skill": "cube_data",
+    }
+
+
 def test_session_store_preserves_concurrent_user_turns_for_one_thread(tmp_path):
     store = SessionStore(tmp_path / "sessions.sqlite")
     questions = [f"问题 {index}" for index in range(8)]

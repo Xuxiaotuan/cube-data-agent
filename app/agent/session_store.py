@@ -64,15 +64,19 @@ class SessionStore:
 
         return session
 
-    def replace_structured(self, thread_id: str, structured: dict[str, object]) -> SessionContext:
-        """Replace reusable structured context without adding assistant output."""
+    def merge_structured(self, thread_id: str, updates: dict[str, object]) -> SessionContext:
+        """Merge reusable structured context without adding assistant output."""
         with sqlite3.connect(self.path) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT messages_json FROM sessions WHERE thread_id = ?",
+                "SELECT messages_json, structured_json FROM sessions WHERE thread_id = ?",
                 (thread_id,),
             ).fetchone()
-            messages = json.loads(row[0]) if row is not None else []
+            if row is None:
+                session = SessionContext(messages=[], structured={})
+            else:
+                session = SessionContext(messages=json.loads(row[0]), structured=json.loads(row[1]))
+            session.structured.update(updates)
             conn.execute(
                 """
                 INSERT INTO sessions (thread_id, messages_json, structured_json)
@@ -80,7 +84,11 @@ class SessionStore:
                 ON CONFLICT(thread_id) DO UPDATE SET
                     structured_json = excluded.structured_json
                 """,
-                (thread_id, json.dumps(messages), json.dumps(structured)),
+                (
+                    thread_id,
+                    json.dumps(session.messages),
+                    json.dumps(session.structured),
+                ),
             )
 
-        return SessionContext(messages=messages, structured=dict(structured))
+        return session

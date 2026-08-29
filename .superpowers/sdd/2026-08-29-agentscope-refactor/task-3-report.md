@@ -24,15 +24,24 @@
   writes, text-chunk validation, and evidence/completed payload preparation
   now all remain inside the runner trace boundary. Any failure in those steps
   emits `runner: failed` and never emits `runner: completed` first.
+- Review follow-up: session updates now atomically merge into the context
+  returned by the current append, preserving the current principal and
+  maintaining `last_question`, `last_skill`, `pending_clarification`, and a
+  nested reusable `semantic_context` for follow-up turns. Failed
+  post-processing does not write successful-turn metadata.
+- Review follow-up: synchronous routing is offloaded with
+  `asyncio.to_thread`; declared capabilities fail closed when no registry is
+  available; and public failures use safe Cube, invalid-request, or generic
+  runtime codes/messages without exposing exception text.
 
 ## Verification
 
 - Red phase: `conda run -n xxt pytest -q tests/test_agentscope_runtime.py`
   failed in the four expected runtime cases while the implementation was
   still the explicit stub.
-- Focused regression: runtime, messages, capabilities, router, Team Skill
-  registry, and legacy orchestrator tests — 23 passed.
-- Full suite: `conda run -n xxt pytest -q` — 104 passed.
+- Focused regression: AgentScope runtime and session-message tests — 21
+  passed.
+- Full suite: `conda run -n xxt pytest -q` — 111 passed.
 - `conda run -n xxt ruff check .` — passed.
 - `git diff --check` — passed.
 
@@ -46,7 +55,8 @@ The full suite emitted only pre-existing environment warnings about the local
   either capability.
 - Task 5 still needs to wire `AgentScopeRuntime` into FastAPI/SSE; the API
   continues to invoke the LangGraph orchestrator until then.
-- `CapabilityRegistry` is optional only to preserve the Task 1 fake-runner
-  contract. Production construction must inject it for Cube capabilities.
+- `CapabilityRegistry` remains optional for Skills that declare no
+  capabilities; any Skill declaring capabilities now fails closed unless a
+  registry is injected.
 - `AgentState` and the remaining LangGraph imports are intentionally left for
   Task 6; this task removes only the requested `RunnableConfig` coupling.

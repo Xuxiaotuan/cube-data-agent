@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import date
-from typing import Any, Callable
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
@@ -64,6 +65,7 @@ def build_cube_data_graph(
     skill_registry: SkillRegistry | None = None,
     executor_registry: ExecutorRegistry | None = None,
     max_query_concurrency: int = 3,
+    text_emitter: Callable[[str], Awaitable[None]] | None = None,
 ):
     allowed_views = set(catalog.views) if allowed_views is None else allowed_views
     skill_registry = skill_registry or SkillRegistry.from_directory()
@@ -269,7 +271,12 @@ def build_cube_data_graph(
                 ("system", "你是业务数据分析助手。只能依据给定 evidence 回答，不得编造数据。用中文简洁说明结果、口径和时间范围。\nSkill Instructions：" + state.get("skill_definition", {}).get("instructions", "")),
                 ("human", f"问题：{state['question']}\nEvidencePack：{evidence_pack}"),
             ]
-            answer = await stream_llm_text(answerer, messages, config=config)
+            answer = await stream_llm_text(
+                answerer,
+                messages,
+                config=config,
+                on_text=text_emitter,
+            )
         elif not data:
             answer = "查询成功，但当前时间范围没有数据。"
         else:

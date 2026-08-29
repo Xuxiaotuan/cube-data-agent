@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -187,3 +188,95 @@ async def test_cube_runner_rejects_missing_principal_before_cube_access(monkeypa
 
     assert client.meta_calls == 0
     assert graph_builds == []
+
+
+@pytest.mark.asyncio
+async def test_cube_runtime_emits_first_answer_chunk_before_cube_finishes(
+    monkeypatch,
+    tmp_path,
+):
+    allow_finish = asyncio.Event()
+    finished = asyncio.Event()
+
+    def build_fake_graph(**kwargs):
+        emit_text = kwargs["text_emitter"]
+
+        async def fake_invoke(state, config=None):
+            await emit_text("第一块")
+            await allow_finish.wait()
+            await emit_text("第二块")
+            finished.set()
+            return {
+                "answer": "第一块第二块",
+                "evidence_pack": EvidencePack(intent="metric_lookup"),
+                "semantic_context": {},
+                "cube_query": {"measures": ["sales.net_revenue"]},
+                "cube_queries": [
+                    {
+                        "name": "main",
+                        "query": {"measures": ["sales.net_revenue"]},
+                    }
+                ],
+            }
+
+        return SimpleNamespace(ainvoke=fake_invoke)
+
+    monkeypatch.setattr("app.cube.capability.build_cube_data_graph", build_fake_graph)
+
+    class CubeRouter:
+        def route(self, question, context, registry):
+            return {"route_type": "skill", "skill_name": "cube_data"}
+
+    registry = TeamSkillRegistry(
+        {
+            "cube_data": TeamSkillDefinition(
+                name="cube_data",
+                description="Cube 数据",
+                runner="cube_data",
+                capabilities=["cube_query"],
+                input_schema="AnalysisPlan",
+                output_type="EvidencePack",
+            )
+        }
+    )
+    cube = CubeCapability(
+        settings=SimpleNamespace(cube_token_ttl_seconds=300, cube_api_secret="secret"),
+        client=FakeCubeClient(),
+        llm=object(),
+        checkpointer=object(),
+        answerer=object(),
+        allowed_views={"sales"},
+    )
+    runtime = AgentScopeRuntime(
+        router=CubeRouter(),
+        team_registry=registry,
+        skill_runners={"cube_data": build_cube_runner()},
+        capability_registry=CapabilityRegistry({"cube_query": cube}),
+        session_store=SessionStore(tmp_path / "sessions.sqlite"),
+    )
+    events = []
+    first_delta_seen = asyncio.Event()
+
+    async def collect_events():
+        async for event in runtime.run_turn(
+            "查询八月销售额",
+            "thread-1",
+            {"role": "admin", "region": None},
+        ):
+            events.append(event)
+            if event.kind == "text_delta":
+                first_delta_seen.set()
+
+    collector = asyncio.create_task(collect_events())
+    try:
+        await asyncio.wait_for(first_delta_seen.wait(), timeout=0.5)
+        assert not finished.is_set()
+        assert all(event.kind != "completed" for event in events)
+    finally:
+        allow_finish.set()
+        await collector
+
+    assert [
+        event.payload["text"] for event in events if event.kind == "text_delta"
+    ] == ["第一块", "第二块"]
+    assert events[-1].kind == "completed"

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date
 
 import pytest
@@ -52,6 +53,18 @@ class CapturingAnswerer:
     async def astream(self, messages):
         self.messages = messages
         yield AIMessage(content="captured")
+
+
+class BlockingAnswerer:
+    def __init__(self):
+        self.allow_finish = asyncio.Event()
+        self.finished = asyncio.Event()
+
+    async def astream(self, messages):
+        yield AIMessage(content="第一块")
+        await self.allow_finish.wait()
+        yield AIMessage(content="第二块")
+        self.finished.set()
 
 
 def sales_catalog():
@@ -213,6 +226,45 @@ async def test_answer_stream_emits_text_delta_custom_event():
             events.append(event["data"]["text"])
 
     assert events == ["captured"]
+
+
+@pytest.mark.asyncio
+async def test_answer_stream_calls_text_emitter_before_model_finishes():
+    plan = AnalysisPlan(
+        intent="breakdown",
+        metric_concept="销售额",
+        dimension_concepts=["区域"],
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    answerer = BlockingAnswerer()
+    emitted = []
+    first_chunk_seen = asyncio.Event()
+
+    async def emit_text(text):
+        emitted.append(text)
+        first_chunk_seen.set()
+
+    graph = build_cube_data_graph(
+        llm=FakeChatModel(),
+        cube_client=BreakdownCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+        answerer=answerer,
+        text_emitter=emit_text,
+    )
+    graph_task = asyncio.create_task(
+        graph.ainvoke({"question": "按区域拆分7月销售额"})
+    )
+    try:
+        await asyncio.wait_for(first_chunk_seen.wait(), timeout=0.5)
+        assert emitted == ["第一块"]
+        assert not answerer.finished.is_set()
+    finally:
+        answerer.allow_finish.set()
+    result = await graph_task
+
+    assert emitted == ["第一块", "第二块"]
+    assert result["answer"] == "第一块第二块"
 
 
 @pytest.mark.asyncio

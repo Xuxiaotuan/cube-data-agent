@@ -17,6 +17,11 @@
   `cube_query` capability, validates the request principal before any Cube
   access, and invokes the existing `CubeCapability` with the unchanged state
   and runtime config.
+- Review follow-up: the Cube runner now forwards the runtime text emitter into
+  `CubeCapability.invoke()`. The capability stores it in a request-local
+  `ContextVar`, and the cached Cube graph's `compose_answer` passes each model
+  chunk to that dynamic emitter. This keeps concurrent requests isolated and
+  does not restore LangGraph SSE consumption.
 - Verified that the AgentScope runtime preserves the exact `EvidencePack`
   object plus `semantic_context`, `cube_query`, and `cube_queries` in the Cube
   completion payload and evidence event. Semantic resolution, validation,
@@ -33,9 +38,14 @@
 - Review GREEN: the blocking model test observes the first `text_delta` before
   model completion, then verifies both chunks precede runner completion and
   the terminal `completed` event.
-- Focused runner/runtime suite after review fix: 29 passed.
+- Cube streaming RED: a blocking Cube answerer exposed no runtime
+  `text_delta`, and the graph rejected the missing `text_emitter` interface.
+- Cube streaming GREEN: both the real `compose_answer` boundary and the full
+  runtime → Cube runner → capability path expose the first chunk before model
+  completion and emit each chunk exactly once.
+- Focused graph/Cube/runtime/API suite after review fixes: 33 passed.
 - Agent and Cube suite: 84 passed.
-- Full suite: `conda run -n xxt pytest -q` — 116 passed.
+- Full suite: `conda run -n xxt pytest -q` — 118 passed.
 - `conda run -n xxt ruff check .` — passed.
 - `git diff --check` — passed.
 

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 
-from app.agent.capabilities import SkillExecutionContext
+from app.agent.capabilities import SkillExecutionContext, TextEmitter
 from app.agent.graph import build_cube_data_graph
 from app.auth import Principal, create_cube_token
 from app.config import Settings
@@ -38,6 +39,15 @@ class CubeCapability:
         self.catalog: SemanticCatalog | None = None
         self._graph = None
         self._lock = asyncio.Lock()
+        self._text_emitter: ContextVar[TextEmitter | None] = ContextVar(
+            "cube_text_emitter",
+            default=None,
+        )
+
+    async def _emit_text(self, text: str) -> None:
+        emitter = self._text_emitter.get()
+        if emitter is not None:
+            await emitter(text)
 
     async def _ensure_graph(self):
         if self._graph is not None:
@@ -53,6 +63,7 @@ class CubeCapability:
                     allowed_views=self.allowed_views,
                     checkpointer=self.checkpointer,
                     answerer=self.answerer,
+                    text_emitter=self._emit_text,
                 )
         return self._graph
 
@@ -65,11 +76,17 @@ class CubeCapability:
         state: AgentState,
         config: RunnableConfig,
         principal: Principal,
+        *,
+        emit_text: TextEmitter | None = None,
     ) -> dict[str, Any]:
         token = create_cube_token(self.settings, principal)
-        with self.client.token_context(token):
-            graph = await self._ensure_graph()
-            return await graph.ainvoke(state, config=config)
+        emitter_token = self._text_emitter.set(emit_text)
+        try:
+            with self.client.token_context(token):
+                graph = await self._ensure_graph()
+                return await graph.ainvoke(state, config=config)
+        finally:
+            self._text_emitter.reset(emitter_token)
 
 
 def build_cube_runner() -> Callable[
@@ -83,6 +100,11 @@ def build_cube_runner() -> Callable[
             raise RuntimeError("Cube capability requires a request principal")
         principal = Principal(role=claims["role"], region=claims.get("region"))
         cube = context.capabilities["cube_query"]
-        return await cube.invoke(context.state, context.config, principal)
+        return await cube.invoke(
+            context.state,
+            context.config,
+            principal,
+            emit_text=context.emit_text,
+        )
 
     return run

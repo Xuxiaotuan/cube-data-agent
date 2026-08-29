@@ -26,7 +26,6 @@ from app.cube.capability import CubeCapability, build_cube_runner
 from app.cube.client import CubeClient
 from app.llm import build_chat_model
 from app.presentation import AnswerCard
-from app.state import async_sqlite_checkpointer
 
 
 class MessageRequest(BaseModel):
@@ -43,32 +42,31 @@ async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(timeout=settings.cube_timeout_seconds) as http_client:
         cube_client = CubeClient(settings, http_client=http_client)
         chat_model = build_chat_model(settings)
-        async with async_sqlite_checkpointer("data/checkpoints.sqlite"):
-            skill_registry = SkillRegistry.from_directory()
-            cube_capability = CubeCapability(
-                settings=settings,
-                client=cube_client,
-                llm=chat_model,
-                answerer=chat_model,
-                allowed_views=skill_registry.allowed_views(),
-            )
-            team_registry = TeamSkillRegistry.from_file()
-            team_router = SkillRouter.from_llm(chat_model)
+        skill_registry = SkillRegistry.from_directory()
+        cube_capability = CubeCapability(
+            settings=settings,
+            client=cube_client,
+            llm=chat_model,
+            answerer=chat_model,
+            allowed_views=skill_registry.allowed_views(),
+        )
+        team_registry = TeamSkillRegistry.from_file()
+        team_router = SkillRouter.from_llm(chat_model)
 
-            app.state.runtime = AgentScopeRuntime(
-                router=team_router,
-                team_registry=team_registry,
-                capability_registry=CapabilityRegistry({"cube_query": cube_capability}),
-                skill_runners={
-                    "cube_data": build_cube_runner(),
-                    "general_chat": build_general_chat_runner(chat_model),
-                },
-            )
-            app.state.cube_capability = cube_capability
-            app.state.team_registry = team_registry
-            app.state.cube_client = cube_client
-            app.state.audit = AuditStore("data/audit.sqlite")
-            yield
+        app.state.runtime = AgentScopeRuntime(
+            router=team_router,
+            team_registry=team_registry,
+            capability_registry=CapabilityRegistry({"cube_query": cube_capability}),
+            skill_runners={
+                "cube_data": build_cube_runner(),
+                "general_chat": build_general_chat_runner(chat_model),
+            },
+        )
+        app.state.cube_capability = cube_capability
+        app.state.team_registry = team_registry
+        app.state.cube_client = cube_client
+        app.state.audit = AuditStore("data/audit.sqlite")
+        yield
 
 
 app = FastAPI(title="Cube Data Agent", version="0.2.0", lifespan=lifespan)

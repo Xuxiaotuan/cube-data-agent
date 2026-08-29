@@ -59,7 +59,8 @@ class SkillRouter:
     ) -> RouteDecision:
         result = self.classifier(question, context, registry)
         if inspect.isawaitable(result):
-            result.close()
+            if inspect.iscoroutine(result):
+                result.close()
             raise RuntimeError("async router requires aroute")
         return self._validate_decision(result, registry)
 

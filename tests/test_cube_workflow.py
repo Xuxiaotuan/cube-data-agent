@@ -43,6 +43,26 @@ class RootCauseCubeClient:
         ]}
 
 
+class ConcurrentRootCauseCubeClient(RootCauseCubeClient):
+    def __init__(self):
+        self.active = 0
+        self.max_active = 0
+
+    async def load(self, query):
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(0.01)
+            return await super().load(query)
+        finally:
+            self.active -= 1
+
+
+class FailingCubeClient:
+    async def load(self, query):
+        raise RuntimeError("cube query failed")
+
+
 class CapturingAnswerer:
     def __init__(self):
         self.messages = []
@@ -277,6 +297,57 @@ async def test_root_cause_uses_configured_breakdown_and_previous_only_member():
     assert any(item["name"] == "region_current" for item in result["cube_queries"])
     drivers = result["evidence"]["data"]["drivers"]
     assert any(driver["member"] == "华南" and driver["delta"] == -50 for driver in drivers)
+
+
+@pytest.mark.asyncio
+async def test_workflow_runs_query_bundle_with_the_configured_concurrency_limit():
+    plan = AnalysisPlan(
+        intent="root_cause",
+        metric_concept="销售额",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    registry = SkillRegistry.from_directory()
+    registry.skills["root_cause_analysis"] = registry.skills[
+        "root_cause_analysis"
+    ].model_copy(
+        update={
+            "rules": [
+                {"measures": ["sales.net_revenue"], "breakdowns": ["sales.region"]}
+            ]
+        }
+    )
+    client = ConcurrentRootCauseCubeClient()
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=client,
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+        skill_registry=registry,
+        max_query_concurrency=2,
+    )
+
+    result = await workflow({"question": "为什么下降"})
+
+    assert client.max_active == 2
+    assert len(result["cube_results"]) > 2
+
+
+@pytest.mark.asyncio
+async def test_workflow_propagates_cube_failures_without_composing_an_answer():
+    plan = AnalysisPlan(
+        intent="metric_lookup",
+        metric_concept="销售额",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=FailingCubeClient(),
+        catalog=sales_catalog(),
+        planner=lambda question, context: plan,
+    )
+
+    with pytest.raises(RuntimeError, match="cube query failed"):
+        await workflow({"question": "7月销售额是多少？"})
 
 
 @pytest.mark.asyncio

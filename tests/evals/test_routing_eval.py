@@ -4,7 +4,7 @@ from pathlib import Path
 from app.agent.turn_operations import classify_turn_operation
 
 
-CASES = json.loads(Path(__file__).with_name("langgraph_cases.yaml").read_text())
+CASES = json.loads(Path(__file__).with_name("workflow_cases.yaml").read_text())
 
 
 def test_turn_operation_eval_cases():

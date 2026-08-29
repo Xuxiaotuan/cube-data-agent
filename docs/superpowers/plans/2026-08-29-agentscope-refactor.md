@@ -16,7 +16,7 @@
 - No LangGraph compatibility layer is retained after migration.
 - Ordinary questions must not call Cube; Cube questions must continue through Semantic Model, Validator, Executor, and EvidencePack.
 - Only user messages and required structured context enter conversation memory; AI answers and EvidencePack are output/audit artifacts, not user facts.
-- Preserve the public SSE event names consumed by the current frontend: `status`, `trace`, `text_delta`, `evidence`, `visualization`, `complete`, and `error`.
+- Preserve the public SSE event names consumed by the current frontend: `status`, `trace`, `text_delta`, `evidence`, `visualization`, `completed`, and `failed`.
 - Do not modify Cube models, metric definitions, Docker/Postgres setup, or unrelated frontend styling.
 
 ## File Map
@@ -44,7 +44,7 @@
 - Define the target async iterator `run_turn(question: str, thread_id: str, principal: dict[str, str | None]) -> AsyncIterator[RuntimeEvent]`.
 - Define the target `RuntimeEvent(kind: str, payload: dict[str, Any])` shape used by the API adapter.
 
-- [ ] **Step 1: Write failing tests** for ordinary-chat routing, Cube routing, user-only memory, and multiple `text_delta` events.
+- [ ] **Step 1: Write failing tests** for ordinary-chat routing, Cube routing, user-only memory, and forwarding explicit streaming chunks as multiple `text_delta` events.
 - [ ] **Step 2: Run `conda run -n xxt pytest -q tests/test_agentscope_runtime.py`** and confirm failures because the new runtime does not exist.
 - [ ] **Step 3: Add only the event/message type stubs needed for the tests to import.**
 - [ ] **Step 4: Run the focused tests again and record the expected assertion failures.**
@@ -121,7 +121,7 @@
 - `RuntimeEvent(kind: Literal[...], payload: dict[str, Any])`.
 - `event_to_sse(event: RuntimeEvent, run_id: str, thread_id: str) -> str`.
 
-- [ ] **Step 1: Add API tests** for token-by-token `text_delta`, trace, evidence, visualization, complete, and error events.
+- [ ] **Step 1: Add API tests** for token-by-token `text_delta`, trace, evidence, visualization, completed, and failed events.
 - [ ] **Step 2: Run tests and confirm failures because API still calls `astream_events`.**
 - [ ] **Step 3: Implement event conversion with no `langgraph_node`, `parent_ids`, or native LangGraph payload dependency.**
 - [ ] **Step 4: Change `app/api.py` to iterate `AgentScopeRuntime.run_turn()` and preserve the frontend event names.**

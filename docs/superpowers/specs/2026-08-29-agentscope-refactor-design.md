@@ -10,7 +10,7 @@
 
 - 当前入口是 `app/api.py`，通过 `build_team_orchestrator` 调用 LangGraph。
 - Cube 查询能力已经独立在 `app/cube/`，Skill 配置在 `skills/`，这些模块不应因编排迁移而重写。
-- 前端依赖 `status`、`trace`、`evidence`、`visualization`、`text_delta` 和 `complete` SSE 事件。
+- 前端依赖 `status`、`trace`、`evidence`、`visualization`、`text_delta`、`completed` 和 `failed` SSE 事件。
 - 用户问题单次长度限制、请求身份护栏和 Cube 权限检查保持不变。
 - 目标 Python 版本为 3.11；AgentScope 官方要求 Python 3.10+，其核心通信模型是 `Msg`，并提供 Agent、Pipeline、MsgHub 和异步流能力。
 
@@ -75,11 +75,11 @@ trace_step
 text_delta
 evidence
 visualization
-complete
-error
+completed
+failed
 ```
 
-AgentScope 的消息/流事件通过一个适配器转换为上述事件。前端协议不再暴露 LangGraph 的 `astream_events` 字段，也不依赖 `langgraph_node`。`text_delta` 必须在模型生成时逐块发送；结构化结果在可用时分别发送，最后发送 `complete`。
+AgentScope 的消息/流事件通过一个适配器转换为上述事件。前端协议不再暴露 LangGraph 的 `astream_events` 字段，也不依赖 `langgraph_node`。`text_delta` 必须在模型生成时逐块发送；结构化结果在可用时分别发送，最后发送 `completed`；异常发送 `failed`。
 
 ### 失败处理
 
@@ -87,7 +87,7 @@ AgentScope 的消息/流事件通过一个适配器转换为上述事件。前�
 - Skill 不存在或能力未注册：返回明确错误并记录 trace；
 - Cube/数据库失败：保留错误来源和请求标识，不生成无证据结论；
 - 流中断：前端显示已收到的内容，并允许同一 `thread_id` 重试；
-- AgentScope 运行时异常：统一转换为 `error` 事件，避免泄露密钥和内部堆栈。
+- AgentScope 运行时异常：统一转换为 `failed` 事件，避免泄露密钥和内部堆栈。
 
 ## 文件迁移边界
 

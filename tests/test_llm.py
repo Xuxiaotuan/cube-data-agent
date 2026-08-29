@@ -96,3 +96,34 @@ async def test_chat_model_validates_agentscope_structured_metadata(monkeypatch):
         ],
         StructuredReply,
     )
+
+
+@pytest.mark.asyncio
+async def test_chat_model_reads_structured_tool_use_from_stream(monkeypatch):
+    class StreamingStructuredModel(FakeAgentScopeModel):
+        async def __call__(self, messages, *, structured_model=None):
+            async def stream():
+                yield SimpleNamespace(content=[{"type": "thinking", "thinking": "..."}])
+                yield SimpleNamespace(
+                    content=[
+                        {
+                            "type": "tool_use",
+                            "name": "generate_structured_output",
+                            "input": {"answer": "流式结构化结果"},
+                        }
+                    ]
+                )
+
+            return stream()
+
+    monkeypatch.setattr(
+        llm_module,
+        "agentscope_model",
+        SimpleNamespace(OpenAIChatModel=StreamingStructuredModel),
+        raising=False,
+    )
+    model = llm_module.build_chat_model(settings())
+
+    result = await model.ainvoke_structured(StructuredReply, [("human", "回答")])
+
+    assert result == StructuredReply(answer="流式结构化结果")

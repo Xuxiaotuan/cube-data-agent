@@ -54,12 +54,15 @@ class AgentScopeChatModel:
             structured_model=schema,
         )
         if hasattr(response, "__aiter__"):
-            last = None
+            metadata = None
             async for chunk in response:
-                last = chunk
+                chunk_metadata = self._structured_metadata(chunk)
+                if chunk_metadata:
+                    metadata = chunk_metadata
         else:
-            last = response
-        metadata = getattr(last, "metadata", None)
+            metadata = self._structured_metadata(response)
+        if not isinstance(metadata, Mapping) or not metadata:
+            raise ValueError("structured model returned no metadata")
         return schema.model_validate(metadata)
 
     @staticmethod
@@ -95,6 +98,23 @@ class AgentScopeChatModel:
             and item.get("type") == "text"
             and isinstance(item.get("text"), str)
         )
+
+    @staticmethod
+    def _structured_metadata(response: Any) -> Mapping[str, Any] | None:
+        metadata = getattr(response, "metadata", None)
+        if isinstance(metadata, Mapping) and metadata:
+            return metadata
+        content = getattr(response, "content", None)
+        if not isinstance(content, Sequence):
+            return None
+        for item in content:
+            if (
+                isinstance(item, Mapping)
+                and item.get("type") == "tool_use"
+                and isinstance(item.get("input"), Mapping)
+            ):
+                return item["input"]
+        return None
 
 
 def build_chat_model(settings: Settings) -> AgentScopeChatModel:

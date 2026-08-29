@@ -47,12 +47,19 @@ class _SkillRoutingAgent(AgentBase):
         if message.role != "user" or not isinstance(message.content, str):
             raise ValueError("routing agent requires a text user message")
 
-        route_result = await asyncio.to_thread(
-            self._router.route,
-            message.content,
-            context,
-            self._registry,
-        )
+        if hasattr(self._router, "aroute"):
+            route_result = await self._router.aroute(
+                message.content,
+                context,
+                self._registry,
+            )
+        else:
+            route_result = await asyncio.to_thread(
+                self._router.route,
+                message.content,
+                context,
+                self._registry,
+            )
         decision = RouteDecision.model_validate(route_result)
         if decision.route_type == "skill":
             if not decision.skill_name:

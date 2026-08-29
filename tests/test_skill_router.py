@@ -1,3 +1,5 @@
+import pytest
+
 from app.agent.router import SkillRouter
 from app.agent.team_skills import TeamSkillDefinition, TeamSkillRegistry
 
@@ -47,3 +49,32 @@ def test_router_selects_general_chat_without_cube_capability():
     decision = router.route("帮我写一封请假邮件", {}, fixture_team_skill_registry())
     assert decision.skill_name == "general_chat"
     assert fixture_team_skill_registry().get("general_chat").capabilities == []
+
+
+@pytest.mark.asyncio
+async def test_llm_router_uses_async_structured_model_without_sync_adapter():
+    class FakeStructuredModel:
+        def __init__(self):
+            self.calls = []
+
+        async def ainvoke_structured(self, schema, messages):
+            self.calls.append((schema, messages))
+            return schema(
+                route_type="skill",
+                skill_name="general_chat",
+                confidence=0.98,
+                reason="fixture",
+            )
+
+    model = FakeStructuredModel()
+    router = SkillRouter.from_llm(model)
+
+    decision = await router.aroute(
+        "帮我写一封请假邮件",
+        {},
+        fixture_team_skill_registry(),
+    )
+
+    assert decision.skill_name == "general_chat"
+    assert model.calls[0][0].__name__ == "RouteDecision"
+    assert "可用 Skill" in model.calls[0][1][0][1]

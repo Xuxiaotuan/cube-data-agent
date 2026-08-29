@@ -1,13 +1,101 @@
-from langchain_openai import ChatOpenAI
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Mapping, Sequence
+from typing import Any
+
+from agentscope import model as agentscope_model
+from pydantic import BaseModel
 
 from app.config import Settings
 
 
-def build_chat_model(settings: Settings) -> ChatOpenAI:
-    return ChatOpenAI(
-        model=settings.deepseek_model,
-        api_key=settings.deepseek_api_key,
-        base_url=settings.deepseek_base_url,
-        temperature=0,
-        extra_body={"thinking": {"type": settings.deepseek_thinking_mode}},
-    )
+Message = tuple[str, str] | Mapping[str, Any]
+
+
+class AgentScopeChatModel:
+    """Project-facing adapter for AgentScope's OpenAI-compatible model."""
+
+    def __init__(self, settings: Settings):
+        self._model = agentscope_model.OpenAIChatModel(
+            model_name=settings.deepseek_model,
+            api_key=settings.deepseek_api_key,
+            stream=True,
+            client_kwargs={"base_url": settings.deepseek_base_url},
+            generate_kwargs={
+                "temperature": 0,
+                "extra_body": {
+                    "thinking": {"type": settings.deepseek_thinking_mode},
+                },
+            },
+        )
+
+    async def astream(self, messages: Sequence[Message]) -> AsyncIterator[str]:
+        response = await self._model(self._format_messages(messages))
+        previous = ""
+        if hasattr(response, "__aiter__"):
+            async for chunk in response:
+                text = self._response_text(chunk)
+                delta = text[len(previous) :] if text.startswith(previous) else text
+                previous = text
+                if delta:
+                    yield delta
+        else:
+            text = self._response_text(response)
+            if text:
+                yield text
+
+    async def ainvoke_structured(
+        self,
+        schema: type[BaseModel],
+        messages: Sequence[Message],
+    ) -> BaseModel:
+        response = await self._model(
+            self._format_messages(messages),
+            structured_model=schema,
+        )
+        if hasattr(response, "__aiter__"):
+            last = None
+            async for chunk in response:
+                last = chunk
+        else:
+            last = response
+        metadata = getattr(last, "metadata", None)
+        return schema.model_validate(metadata)
+
+    @staticmethod
+    def _format_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
+        formatted = []
+        for message in messages:
+            if isinstance(message, tuple):
+                role, content = message
+                formatted.append(
+                    {
+                        "role": {"human": "user", "ai": "assistant"}.get(
+                            role,
+                            role,
+                        ),
+                        "content": content,
+                    }
+                )
+            else:
+                formatted.append(dict(message))
+        return formatted
+
+    @staticmethod
+    def _response_text(response: Any) -> str:
+        content = getattr(response, "content", response)
+        if isinstance(content, str):
+            return content
+        if not isinstance(content, Sequence):
+            return ""
+        return "".join(
+            item.get("text", "")
+            for item in content
+            if isinstance(item, Mapping)
+            and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
+        )
+
+
+def build_chat_model(settings: Settings) -> AgentScopeChatModel:
+    return AgentScopeChatModel(settings)

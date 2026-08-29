@@ -221,6 +221,31 @@ async def test_sync_router_runs_off_the_event_loop_thread(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_runtime_awaits_an_async_router_without_calling_sync_route(tmp_path):
+    class AsyncRouter:
+        def route(self, question, context, registry):
+            raise AssertionError("sync route must not be called")
+
+        async def aroute(self, question, context, registry):
+            return {"route_type": "skill", "skill_name": "general_chat"}
+
+    async def general_chat(context):
+        return {"answer": "ok"}
+
+    runtime = AgentScopeRuntime(
+        router=AsyncRouter(),
+        team_registry=FakeTeamRegistry(),
+        skill_runners={"general_chat": general_chat},
+        session_store=SessionStore(tmp_path / "sessions.sqlite"),
+    )
+
+    events = await collect(runtime, "你好")
+
+    assert events[-1].kind == "completed"
+    assert events[-1].payload["answer"] == "ok"
+
+
+@pytest.mark.asyncio
 async def test_runner_failure_emits_trace_then_failed_without_completed(tmp_path):
     async def broken_runner(context):
         raise RuntimeError("runner unavailable")

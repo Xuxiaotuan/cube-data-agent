@@ -96,14 +96,11 @@ async def test_general_chat_runner_does_not_require_cube_context():
 
 
 @pytest.mark.asyncio
-async def test_general_chat_runner_emits_answer_chunks(monkeypatch):
+async def test_general_chat_runner_emits_answer_chunks():
     events: list[str] = []
 
-    async def dispatch(name, data, *, config=None):
-        assert name == "text_delta"
-        events.append(data["text"])
-
-    monkeypatch.setattr("app.streaming.adispatch_custom_event", dispatch)
+    async def emit_text(text):
+        events.append(text)
 
     class FakeChunk:
         def __init__(self, content):
@@ -115,7 +112,12 @@ async def test_general_chat_runner_emits_answer_chunks(monkeypatch):
                 yield FakeChunk(content)
 
     result = await build_general_chat_runner(StreamingLlm())(
-        SkillExecutionContext(state={"question": "你好"}, config={}, capabilities={})
+        SkillExecutionContext(
+            state={"question": "你好"},
+            config={},
+            capabilities={},
+            emit_text=emit_text,
+        )
     )
 
     assert result["answer"] == "这是流式回答"

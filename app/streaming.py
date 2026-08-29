@@ -3,10 +3,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
-from langchain_core.callbacks import adispatch_custom_event
-from langchain_core.messages import BaseMessage
-from langchain_core.runnables import RunnableConfig
-
 
 def _chunk_text(chunk: Any) -> str:
     content = getattr(chunk, "content", chunk)
@@ -25,9 +21,8 @@ def _chunk_text(chunk: Any) -> str:
 
 async def stream_llm_text(
     llm: Any,
-    messages: Sequence[tuple[str, str] | BaseMessage],
+    messages: Sequence[Any],
     *,
-    config: RunnableConfig | None = None,
     on_text: Callable[[str], Awaitable[None]] | None = None,
 ) -> str:
     parts: list[str] = []
@@ -38,9 +33,4 @@ async def stream_llm_text(
         parts.append(text)
         if on_text is not None:
             await on_text(text)
-        try:
-            await adispatch_custom_event("text_delta", {"text": text}, config=config)
-        except RuntimeError as exc:
-            if "without a parent run id" not in str(exc):
-                raise
     return "".join(parts)

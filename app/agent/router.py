@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Awaitable, Callable
+import inspect
 import json
 from typing import Any, Literal
 
-from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.team_skills import TeamSkillRegistry
@@ -19,7 +20,11 @@ class RouteDecision(BaseModel):
     reason: str = ""
 
 
-RouteClassifier = Callable[[str, dict[str, Any], TeamSkillRegistry], RouteDecision | dict[str, Any]]
+RouteResult = RouteDecision | dict[str, Any]
+RouteClassifier = Callable[
+    [str, dict[str, Any], TeamSkillRegistry],
+    RouteResult | Awaitable[RouteResult],
+]
 
 
 class SkillRouter:
@@ -27,10 +32,12 @@ class SkillRouter:
         self.classifier = classifier
 
     @classmethod
-    def from_llm(cls, llm: BaseChatModel) -> "SkillRouter":
-        structured_llm = llm.with_structured_output(RouteDecision, method="function_calling")
-
-        def classify(question: str, context: dict[str, Any], registry: TeamSkillRegistry):
+    def from_llm(cls, llm: Any) -> "SkillRouter":
+        async def classify(
+            question: str,
+            context: dict[str, Any],
+            registry: TeamSkillRegistry,
+        ):
             messages = [
                 (
                     "system",
@@ -40,7 +47,7 @@ class SkillRouter:
                 ),
                 ("human", f"问题：{question}\n通用对话上下文：{context}"),
             ]
-            return structured_llm.invoke(messages)
+            return await llm.ainvoke_structured(RouteDecision, messages)
 
         return cls(classifier=classify)
 
@@ -50,7 +57,37 @@ class SkillRouter:
         context: dict[str, Any],
         registry: TeamSkillRegistry,
     ) -> RouteDecision:
-        decision = RouteDecision.model_validate(self.classifier(question, context, registry))
+        result = self.classifier(question, context, registry)
+        if inspect.isawaitable(result):
+            result.close()
+            raise RuntimeError("async router requires aroute")
+        return self._validate_decision(result, registry)
+
+    async def aroute(
+        self,
+        question: str,
+        context: dict[str, Any],
+        registry: TeamSkillRegistry,
+    ) -> RouteDecision:
+        if inspect.iscoroutinefunction(self.classifier):
+            result = await self.classifier(question, context, registry)
+        else:
+            result = await asyncio.to_thread(
+                self.classifier,
+                question,
+                context,
+                registry,
+            )
+            if inspect.isawaitable(result):
+                result = await result
+        return self._validate_decision(result, registry)
+
+    @staticmethod
+    def _validate_decision(
+        result: RouteResult,
+        registry: TeamSkillRegistry,
+    ) -> RouteDecision:
+        decision = RouteDecision.model_validate(result)
         if decision.route_type == "skill":
             if not decision.skill_name:
                 raise ValueError("skill route requires skill_name")

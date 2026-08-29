@@ -6,6 +6,7 @@ from app.agent.orchestrator import build_team_orchestrator
 from app.agent.capabilities import CapabilityRegistry, SkillExecutionContext
 from app.agent.general_chat import build_general_chat_runner
 from app.agent.team_skills import TeamSkillDefinition, TeamSkillRegistry
+from app.agent.agentscope_runtime import RuntimeEvent
 
 
 class FakeRouter:
@@ -138,3 +139,8 @@ async def test_orchestrator_keeps_compact_context_for_follow_up_turns():
     assert result["conversation_context"]["last_question"] == "查询7月数据"
     assert "last_answer" not in result["conversation_context"]
     assert result["conversation_context"]["semantic_context"] == {"date_range": ["2026-07-01", "2026-07-31"]}
+
+
+def test_runtime_event_contract_uses_frontend_event_names():
+    allowed = {"status", "trace", "text_delta", "evidence", "visualization", "complete", "error"}
+    assert RuntimeEvent(kind="status", payload={"message": "routing"}).kind in allowed

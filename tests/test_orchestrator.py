@@ -142,5 +142,5 @@ async def test_orchestrator_keeps_compact_context_for_follow_up_turns():
 
 
 def test_runtime_event_contract_uses_frontend_event_names():
-    allowed = {"status", "trace", "text_delta", "evidence", "visualization", "complete", "error"}
+    allowed = {"status", "trace", "text_delta", "evidence", "visualization", "completed", "failed"}
     assert RuntimeEvent(kind="status", payload={"message": "routing"}).kind in allowed

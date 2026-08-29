@@ -27,12 +27,16 @@ async def collect(runtime: AgentScopeRuntime, question: str, thread_id: str = "t
 
 
 @pytest.mark.asyncio
-async def test_ordinary_question_routes_without_cube_query_and_streams_multiple_deltas():
+async def test_ordinary_question_routes_without_cube_query_and_forwards_text_chunks():
     router = FakeRouter("general_chat")
     cube_calls: list[Any] = []
 
     async def general_chat(context):
-        return {"answer": "你好，这是一个分段回答", "selected_skill": "general_chat"}
+        return {
+            "answer": "你好，这是一个分段回答",
+            "text_chunks": ["你好，", "这是一个分段回答"],
+            "selected_skill": "general_chat",
+        }
 
     async def cube_data(context):
         cube_calls.append(context)
@@ -44,7 +48,9 @@ async def test_ordinary_question_routes_without_cube_query_and_streams_multiple_
     assert router.calls[0]["question"] == "你好"
     assert cube_calls == []
     assert all("cube_query" not in event.payload for event in events)
-    assert len([event for event in events if event.kind == "text_delta"]) >= 2
+    assert [event.payload["text"] for event in events if event.kind == "text_delta"] == [
+        "你好，", "这是一个分段回答"
+    ]
 
 
 @pytest.mark.asyncio
@@ -61,7 +67,7 @@ async def test_cube_question_routes_to_cube_runner_and_exposes_structured_query(
 
     assert len(cube_calls) == 1
     assert cube_calls[0].state["question"] == "查询销售额"
-    complete = next(event for event in events if event.kind == "complete")
+    complete = next(event for event in events if event.kind == "completed")
     assert complete.payload["cube_query"] == {"measures": ["sales.amount"]}
 
 

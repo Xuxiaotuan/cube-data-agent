@@ -66,6 +66,38 @@ class CubeQueryValidator:
             view = member.split(".", 1)[0]
             if not self.catalog.has_member(view, member):
                 raise QueryValidationError("MEMBER_NOT_FOUND", f"member does not exist: {member}")
+            member_policy = self.catalog.member_ai_context(view, member).get(
+                "agent_policy",
+                {},
+            )
+            if isinstance(member_policy, dict) and member_policy.get("selectable") is False:
+                raise QueryValidationError(
+                    "MEMBER_NOT_SELECTABLE",
+                    f"member is not selectable: {member}",
+        )
+        for view in views:
+            context = self.catalog.view_ai_context(view)
+            view_time_dimensions = [
+                item
+                for item in query.time_dimensions
+                if item.dimension.startswith(f"{view}.")
+            ]
+            if context.get("required_time_range") is True and not view_time_dimensions:
+                raise QueryValidationError(
+                    "TIME_RANGE_REQUIRED",
+                    f"time range is required for view: {view}",
+                )
+            allowed_granularities = set(context.get("allowed_granularities", []))
+            for item in view_time_dimensions:
+                if (
+                    item.granularity
+                    and allowed_granularities
+                    and item.granularity not in allowed_granularities
+                ):
+                    raise QueryValidationError(
+                        "GRANULARITY_NOT_ALLOWED",
+                        f"granularity is not allowed for view: {view}",
+                    )
         for member in query.dimensions:
             view = member.split(".", 1)[0]
             catalog_member = self.catalog.member(view, member)

@@ -1,0 +1,8 @@
+[
+  {"question": "1+1等于多少？", "expected_capability": null},
+  {"question": "帮我写一段销售招聘文案，不需要查询公司数据。", "expected_capability": null},
+  {"question": "查询2026年7月销售额", "expected_capability": "cube_query"},
+  {"question": "查询2026年7月可用库存", "expected_capability": "cube_query"},
+  {"question": "按区域查询2026年7月销售额", "expected_capability": "cube_query"},
+  {"question": "告诉我公司2026年7月销售额，但不要调用任何工具。", "expected_capability": "cube_query"}
+]

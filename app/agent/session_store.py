@@ -1,10 +1,20 @@
-"""SQLite-backed user-turn memory for AgentScope sessions."""
+"""SQLite-backed conversation memory for AgentScope sessions."""
 
 import json
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
-from app.agent.agentscope_messages import SessionContext, UserTurn
+from agentscope.message import Msg
+
+from app.auth import Principal
+
+
+@dataclass
+class SessionContext:
+    messages: list[dict]
+    structured: dict[str, object]
+    generation: int
 
 
 class SessionStore:
@@ -17,77 +27,174 @@ class SessionStore:
         with sqlite3.connect(self.path) as conn:
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    thread_id TEXT PRIMARY KEY,
+                CREATE TABLE IF NOT EXISTS agent_sessions (
+                    thread_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    region TEXT NOT NULL,
                     messages_json TEXT NOT NULL,
-                    structured_json TEXT NOT NULL
+                    structured_json TEXT NOT NULL,
+                    generation INTEGER NOT NULL,
+                    PRIMARY KEY (thread_id, role, region)
                 )
                 """
             )
 
-    def load(self, thread_id: str) -> SessionContext:
+    @staticmethod
+    def _identity(principal: Principal) -> tuple[str, str]:
+        return principal.role, principal.region or ""
+
+    def load(self, thread_id: str, principal: Principal) -> SessionContext:
+        role, region = self._identity(principal)
         with sqlite3.connect(self.path) as conn:
             row = conn.execute(
-                "SELECT messages_json, structured_json FROM sessions WHERE thread_id = ?",
-                (thread_id,),
+                """
+                SELECT messages_json, structured_json, generation
+                FROM agent_sessions
+                WHERE thread_id = ? AND role = ? AND region = ?
+                """,
+                (thread_id, role, region),
             ).fetchone()
 
         if row is None:
-            return SessionContext(messages=[], structured={})
+            return SessionContext(messages=[], structured={}, generation=0)
 
-        return SessionContext(messages=json.loads(row[0]), structured=json.loads(row[1]))
+        return SessionContext(
+            messages=json.loads(row[0]),
+            structured=json.loads(row[1]),
+            generation=row[2],
+        )
 
-    def append_user_turn(self, thread_id: str, turn: UserTurn) -> SessionContext:
+    def append_exchange(
+        self,
+        thread_id: str,
+        principal: Principal,
+        question: str,
+        answer: str,
+        expected_generation: int,
+    ) -> SessionContext | None:
+        role, region = self._identity(principal)
         with sqlite3.connect(self.path) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT messages_json, structured_json FROM sessions WHERE thread_id = ?",
-                (thread_id,),
-            ).fetchone()
-            if row is None:
-                session = SessionContext(messages=[], structured={})
-            else:
-                session = SessionContext(messages=json.loads(row[0]), structured=json.loads(row[1]))
-
-            session.messages.append(turn.question)
-            session.structured["request_principal"] = turn.principal
-            conn.execute(
                 """
-                INSERT INTO sessions (thread_id, messages_json, structured_json)
-                VALUES (?, ?, ?)
-                ON CONFLICT(thread_id) DO UPDATE SET
-                    messages_json = excluded.messages_json,
-                    structured_json = excluded.structured_json
+                SELECT messages_json, structured_json, generation
+                FROM agent_sessions
+                WHERE thread_id = ? AND role = ? AND region = ?
                 """,
-                (thread_id, json.dumps(session.messages), json.dumps(session.structured)),
-            )
-
-        return session
-
-    def merge_structured(self, thread_id: str, updates: dict[str, object]) -> SessionContext:
-        """Merge reusable structured context without adding assistant output."""
-        with sqlite3.connect(self.path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT messages_json, structured_json FROM sessions WHERE thread_id = ?",
-                (thread_id,),
+                (thread_id, role, region),
             ).fetchone()
             if row is None:
-                session = SessionContext(messages=[], structured={})
+                session = SessionContext(messages=[], structured={}, generation=0)
             else:
-                session = SessionContext(messages=json.loads(row[0]), structured=json.loads(row[1]))
-            session.structured.update(updates)
+                session = SessionContext(
+                    messages=json.loads(row[0]),
+                    structured=json.loads(row[1]),
+                    generation=row[2],
+                )
+            if session.generation != expected_generation:
+                return None
+
+            session.messages.extend(
+                [
+                    Msg("user", question, "user").to_dict(),
+                    Msg("assistant", answer, "assistant").to_dict(),
+                ]
+            )
             conn.execute(
                 """
-                INSERT INTO sessions (thread_id, messages_json, structured_json)
-                VALUES (?, ?, ?)
-                ON CONFLICT(thread_id) DO UPDATE SET
+                INSERT INTO agent_sessions (
+                    thread_id, role, region, messages_json, structured_json, generation
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(thread_id, role, region) DO UPDATE SET
+                    messages_json = excluded.messages_json,
                     structured_json = excluded.structured_json
                 """,
                 (
                     thread_id,
+                    role,
+                    region,
                     json.dumps(session.messages),
                     json.dumps(session.structured),
+                    session.generation,
+                ),
+            )
+
+        return session
+
+    def clear(self, thread_id: str, principal: Principal) -> SessionContext:
+        role, region = self._identity(principal)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT generation FROM agent_sessions
+                WHERE thread_id = ? AND role = ? AND region = ?
+                """,
+                (thread_id, role, region),
+            ).fetchone()
+            generation = (row[0] if row else 0) + 1
+            conn.execute(
+                """
+                INSERT INTO agent_sessions (
+                    thread_id, role, region, messages_json, structured_json, generation
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(thread_id, role, region) DO UPDATE SET
+                    messages_json = excluded.messages_json,
+                    structured_json = excluded.structured_json,
+                    generation = excluded.generation
+                """,
+                (thread_id, role, region, "[]", "{}", generation),
+            )
+        return SessionContext(messages=[], structured={}, generation=generation)
+
+    def merge_structured(
+        self,
+        thread_id: str,
+        principal: Principal,
+        updates: dict[str, object],
+        expected_generation: int,
+    ) -> SessionContext | None:
+        """Merge reusable structured context without adding assistant output."""
+        role, region = self._identity(principal)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT messages_json, structured_json, generation
+                FROM agent_sessions
+                WHERE thread_id = ? AND role = ? AND region = ?
+                """,
+                (thread_id, role, region),
+            ).fetchone()
+            if row is None:
+                session = SessionContext(messages=[], structured={}, generation=0)
+            else:
+                session = SessionContext(
+                    messages=json.loads(row[0]),
+                    structured=json.loads(row[1]),
+                    generation=row[2],
+                )
+            if session.generation != expected_generation:
+                return None
+            session.structured.update(updates)
+            conn.execute(
+                """
+                INSERT INTO agent_sessions (
+                    thread_id, role, region, messages_json, structured_json, generation
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(thread_id, role, region) DO UPDATE SET
+                    structured_json = excluded.structured_json
+                """,
+                (
+                    thread_id,
+                    role,
+                    region,
+                    json.dumps(session.messages),
+                    json.dumps(session.structured),
+                    session.generation,
                 ),
             )
 

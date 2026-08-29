@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import time
 import json
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,7 +41,7 @@ class SemanticIndex:
         cls,
         views: dict[str, dict[str, Member]],
         view_meta: dict[str, dict[str, Any]],
-    ) -> "SemanticIndex":
+    ) -> SemanticIndex:
         member_aliases: dict[tuple[str, str], dict[str, str]] = {}
         for view, members in views.items():
             for member in members.values():
@@ -83,7 +83,7 @@ class SemanticCatalog:
         self.semantic_index = SemanticIndex.from_catalog(self.views, self.view_meta)
 
     @classmethod
-    def from_meta(cls, payload: dict[str, Any]) -> "SemanticCatalog":
+    def from_meta(cls, payload: dict[str, Any]) -> SemanticCatalog:
         views: dict[str, dict[str, Member]] = {}
         view_meta: dict[str, dict[str, Any]] = {}
         for cube in payload.get("cubes", []):
@@ -127,6 +127,19 @@ class SemanticCatalog:
 
     def member(self, view: str, member: str) -> Member | None:
         return self.views.get(view, {}).get(member)
+
+    @staticmethod
+    def _ai_context(metadata: dict[str, Any]) -> dict[str, Any]:
+        raw = metadata.get("meta", metadata)
+        context = raw.get("ai_context", raw) if isinstance(raw, dict) else {}
+        return dict(context) if isinstance(context, dict) else {}
+
+    def view_ai_context(self, view: str) -> dict[str, Any]:
+        return self._ai_context(self.view_meta.get(view, {}))
+
+    def member_ai_context(self, view: str, member: str) -> dict[str, Any]:
+        item = self.member(view, member)
+        return self._ai_context(item.meta) if item else {}
 
     def dimension_aliases(self, view: str) -> dict[str, list[str]]:
         members = self.views.get(view, {})

@@ -27,11 +27,29 @@ def test_root_cause_recipe_builds_query_specs_for_configured_region():
     assert {spec.breakdown_id for spec in region_specs} == {"region"}
 
 
-def test_root_cause_period_queries_force_month_granularity():
+def test_root_cause_period_queries_aggregate_each_period_without_time_buckets():
     plan = sales_plan().model_copy(update={"granularity": "day"})
     specs = build_root_cause_query_specs(plan)
     baseline = [spec for spec in specs if spec.role == "baseline"]
-    assert all(spec.query.time_dimensions[0].granularity == "month" for spec in baseline)
+    assert all(spec.query.time_dimensions[0].granularity is None for spec in baseline)
+
+
+def test_root_cause_keeps_a_complete_multi_month_period_and_compares_the_previous_period():
+    quarterly = sales_plan().model_copy(update={
+        "date_range": (date(2026, 4, 1), date(2026, 6, 30)),
+    })
+
+    specs = build_root_cause_query_specs(quarterly)
+    periods = {
+        item.period: item.query.time_dimensions[0].date_range
+        for item in specs
+        if item.role == "baseline"
+    }
+
+    assert periods == {
+        "current": ["2026-04-01", "2026-06-30"],
+        "previous": ["2026-01-01", "2026-03-31"],
+    }
 
 
 def test_root_cause_without_recipe_does_not_invent_sales_breakdowns():
@@ -58,10 +76,10 @@ def test_driver_contributions_include_previous_only_members():
         ],
         member_key="sales.region",
         measure_key="sales.net_revenue",
-        total_delta=Decimal("-40"),
+        total_delta=Decimal(-40),
     )
     by_member = {row["member"]: row for row in rows}
-    assert by_member["华南"]["delta"] == Decimal("-50")
+    assert by_member["华南"]["delta"] == Decimal(-50)
 
 
 def test_driver_selection_applies_min_abs_contribution_and_top_k():
@@ -78,7 +96,24 @@ def test_driver_selection_applies_min_abs_contribution_and_top_k():
         ],
         member_key="sales.region",
         measure_key="sales.net_revenue",
-        total_delta=Decimal("-20"),
+        total_delta=Decimal(-20),
         driver_selection={"top_k": 1, "min_abs_contribution": 0.1},
     )
     assert [row["member"] for row in rows] == ["A"]
+
+
+def test_driver_selection_uses_coverage_of_all_filtered_candidates_before_top_k_cap():
+    rows = calculate_driver_contributions(
+        current_rows=[
+            {"sales.region": str(index), "sales.net_revenue": "10"}
+            for index in range(10)
+        ],
+        previous_rows=[],
+        member_key="sales.region",
+        measure_key="sales.net_revenue",
+        total_delta=Decimal(100),
+        driver_selection={"top_k": 5, "cumulative_coverage": 0.8},
+    )
+
+    assert len(rows) == 5
+    assert sum(item["contribution"] for item in rows) == Decimal("0.5")

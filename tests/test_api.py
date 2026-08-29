@@ -107,13 +107,12 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
     }
     completed = {
         "question": "查询区域销售额",
-        "route_type": "skill",
-        "team_skill": "cube_data",
         "capabilities_used": ["cube_query"],
         "answer": "华东销售额最高",
         "evidence_pack": evidence_pack,
         "evidence": {"row_count": 2},
         "semantic_context": {"measure": "net_revenue"},
+        "needs_clarification": False,
         "cube_query": {"measures": ["sales.net_revenue"]},
         "cube_queries": [
             {
@@ -127,7 +126,7 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
             RuntimeEvent("status", {"message": "正在执行查询"}),
             RuntimeEvent(
                 "trace",
-                {"step": {"id": "route", "status": "completed", "summary": "已选择 cube_data"}},
+                {"step": {"id": "agent", "status": "completed", "summary": "Agent 已调用工具"}},
             ),
             RuntimeEvent("text_delta", {"text": "华东销售"}),
             RuntimeEvent("text_delta", {"text": "额最高"}),
@@ -160,6 +159,7 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
 
     completed_payload = events[-1][1]
     assert completed_payload["answer"] == "华东销售额最高"
+    assert completed_payload["needs_clarification"] is False
     assert completed_payload["answer_card"]["text"] == "华东销售额最高"
     assert completed_payload["answer_card"]["evidence"][0]["query"] == {
         "measures": ["sales.net_revenue"]

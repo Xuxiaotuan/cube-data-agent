@@ -282,7 +282,7 @@ async function consumeSse(response, handlers) {
 
 composer.addEventListener("submit", async (event) => {
   event.preventDefault(); const value = question.value.trim(); if (!value) return;
-  addMessage(value, "user"); question.value = ""; composer.querySelector("button").disabled = true;
+  addMessage(value, "user"); question.value = ""; updateQuestionCounter(); composer.querySelector("button").disabled = true;
   const statuses = []; let card; pendingCard = { text: "", metrics: [], visualizations: [], tables: [], evidence: [], trace: [] }; liveResult = null;
   try {
     const response = await fetch(`/threads/${threadId}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: value }) });

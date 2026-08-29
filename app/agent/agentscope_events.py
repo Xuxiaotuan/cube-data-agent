@@ -9,14 +9,19 @@ from fastapi.encoders import jsonable_encoder
 
 from app.agent.agentscope_runtime import RuntimeEvent
 
-
 _PUBLIC_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "status": ("message",),
     "trace": ("step",),
     "text_delta": ("text",),
     "evidence": ("evidence",),
     "visualization": ("visualization",),
-    "completed": ("answer", "evidence", "semantic_context", "answer_card"),
+    "completed": (
+        "answer",
+        "evidence",
+        "semantic_context",
+        "needs_clarification",
+        "answer_card",
+    ),
     "failed": ("code", "message"),
 }
 

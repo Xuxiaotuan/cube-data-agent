@@ -5,7 +5,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-
 CubeOperator = Literal[
     "equals", "notEquals", "contains", "notContains", "startsWith", "endsWith",
     "gt", "gte", "lt", "lte", "set", "notSet", "inDateRange", "notInDateRange",
@@ -25,9 +24,9 @@ class AnalysisPlan(BaseModel):
 
     subject: Literal["sales", "inventory"] = "sales"
     intent: Literal["metric_lookup", "trend", "breakdown", "period_comparison", "root_cause"]
-    metric_concept: str = "销售额"
+    metric_concept: str | None = None
     dimension_concepts: list[str] = Field(default_factory=list)
-    time_dimension_concept: str = "日期"
+    time_dimension_concept: str | None = None
     date_range: tuple[date, date] | None = None
     granularity: str | None = None
     filters: list[BusinessFilter] = Field(default_factory=list)
@@ -73,6 +72,7 @@ class EvidencePack(BaseModel):
     key_values: dict[str, Any] = Field(default_factory=dict)
     calculations: dict[str, Any] = Field(default_factory=dict)
     time_range: list[str] = Field(default_factory=list)
+    semantic_context: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 
 

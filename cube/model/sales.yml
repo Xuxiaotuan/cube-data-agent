@@ -92,6 +92,8 @@ views:
         use_when: [销售, 收入, 订单, 客单价, 区域, 渠道, 类目, 商品表现]
         default_measure: sales.net_revenue
         default_time_dimension: sales.order_date
+        required_time_range: true
+        allowed_granularities: [day, week, month, quarter, year]
         preferred_dimensions: [sales.region, sales.channel, sales.product_category]
         forbidden_dimensions: [sales.product_name]
         supported_intents: [metric_lookup, trend, breakdown, period_comparison, root_cause]

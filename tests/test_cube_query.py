@@ -187,3 +187,94 @@ def test_validator_enforces_cube_forbidden_dimension_policy():
         CubeQueryValidator(semantic, {"sales"}).validate(
             CubeQuery(measures=["sales.net_revenue"], dimensions=["sales.region"])
         )
+
+
+def test_validator_requires_time_range_from_cube_ai_context():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "sales",
+            "type": "view",
+            "meta": {"ai_context": {"required_time_range": True}},
+            "measures": [{"name": "sales.net_revenue"}],
+            "dimensions": [{"name": "sales.order_date", "type": "time"}],
+        }],
+    })
+
+    with pytest.raises(QueryValidationError, match="time range is required"):
+        CubeQueryValidator(semantic, {"sales"}).validate(
+            CubeQuery(measures=["sales.net_revenue"])
+        )
+
+
+def test_time_range_must_belong_to_the_view_that_requires_it():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [
+            {
+                "name": "sales",
+                "type": "view",
+                "meta": {"ai_context": {"required_time_range": True}},
+                "measures": [{"name": "sales.net_revenue"}],
+                "dimensions": [{"name": "sales.order_date", "type": "time"}],
+            },
+            {
+                "name": "inventory",
+                "type": "view",
+                "measures": [],
+                "dimensions": [{"name": "inventory.snapshot_date", "type": "time"}],
+            },
+        ],
+    })
+
+    with pytest.raises(QueryValidationError, match="time range is required"):
+        CubeQueryValidator(semantic, {"sales", "inventory"}).validate(
+            CubeQuery(
+                measures=["sales.net_revenue"],
+                timeDimensions=[{
+                    "dimension": "inventory.snapshot_date",
+                    "dateRange": ["2026-07-01", "2026-07-31"],
+                }],
+            )
+        )
+
+
+def test_validator_rejects_granularity_not_allowed_by_cube_ai_context():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "inventory",
+            "type": "view",
+            "meta": {"ai_context": {"allowed_granularities": ["day", "week", "month"]}},
+            "measures": [{"name": "inventory.stock_available"}],
+            "dimensions": [{"name": "inventory.snapshot_date", "type": "time"}],
+        }],
+    })
+
+    with pytest.raises(QueryValidationError, match="granularity is not allowed"):
+        CubeQueryValidator(semantic, {"inventory"}).validate(
+            CubeQuery(
+                measures=["inventory.stock_available"],
+                timeDimensions=[{
+                    "dimension": "inventory.snapshot_date",
+                    "dateRange": ["2026-01-01", "2026-03-31"],
+                    "granularity": "quarter",
+                }],
+            )
+        )
+
+
+def test_validator_rejects_member_marked_non_selectable_in_cube_ai_context():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "sales",
+            "type": "view",
+            "measures": [{
+                "name": "sales.internal_margin",
+                "meta": {"ai_context": {"agent_policy": {"selectable": False}}},
+            }],
+            "dimensions": [],
+        }],
+    })
+
+    with pytest.raises(QueryValidationError, match="member is not selectable"):
+        CubeQueryValidator(semantic, {"sales"}).validate(
+            CubeQuery(measures=["sales.internal_margin"])
+        )

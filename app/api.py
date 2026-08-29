@@ -14,15 +14,11 @@ from pydantic import BaseModel, Field
 
 from app.agent.agentscope_events import encode_sse, event_to_sse
 from app.agent.agentscope_runtime import AgentScopeRuntime, RuntimeEvent
-from app.agent.capabilities import CapabilityRegistry
-from app.agent.general_chat import build_general_chat_runner
-from app.agent.router import SkillRouter
 from app.agent.skills import SkillRegistry
-from app.agent.team_skills import TeamSkillRegistry
 from app.audit import AuditStore
 from app.auth import principal_from_request
 from app.config import MAX_QUESTION_LENGTH, get_settings
-from app.cube.capability import CubeCapability, build_cube_runner
+from app.cube.capability import CubeCapability
 from app.cube.client import CubeClient
 from app.llm import build_chat_model
 from app.presentation import AnswerCard
@@ -47,26 +43,21 @@ async def lifespan(app: FastAPI):
             settings=settings,
             client=cube_client,
             llm=chat_model,
-            answerer=chat_model,
+            answerer=None,
             allowed_views=skill_registry.allowed_views(),
         )
-        team_registry = TeamSkillRegistry.from_file()
-        team_router = SkillRouter.from_llm(chat_model)
 
-        app.state.runtime = AgentScopeRuntime(
-            router=team_router,
-            team_registry=team_registry,
-            capability_registry=CapabilityRegistry({"cube_query": cube_capability}),
-            skill_runners={
-                "cube_data": build_cube_runner(),
-                "general_chat": build_general_chat_runner(chat_model),
-            },
-        )
-        app.state.cube_capability = cube_capability
-        app.state.team_registry = team_registry
-        app.state.cube_client = cube_client
-        app.state.audit = AuditStore("data/audit.sqlite")
-        yield
+        try:
+            app.state.runtime = AgentScopeRuntime(
+                model=chat_model,
+                cube_capability=cube_capability,
+            )
+            app.state.cube_capability = cube_capability
+            app.state.cube_client = cube_client
+            app.state.audit = AuditStore("data/audit.sqlite")
+            yield
+        finally:
+            await chat_model.aclose()
 
 
 app = FastAPI(title="Cube Data Agent", version="0.2.0", lifespan=lifespan)
@@ -94,8 +85,8 @@ async def public_config():
 
 
 _TRACE_TITLES = {
-    "route": "Skill 路由",
-    "runner": "Skill 执行",
+    "agent": "Agent 执行",
+    "tool": "工具调用",
 }
 
 
@@ -188,7 +179,7 @@ def _record_completed_audit(
             item.get("name", "") for item in query_bundle if isinstance(item, dict)
         ],
         capabilities_used=capabilities_used,
-        skill=final_state.get("team_skill") or final_state.get("selected_skill"),
+        skill=final_state.get("selected_skill"),
         model_version=request.app.state.cube_capability.model_version,
         latency_ms=round((time.perf_counter() - started) * 1000),
         result_row_count=evidence.get("row_count", pack_row_count),
@@ -310,6 +301,9 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                                 "answer": final_state.get("answer", ""),
                                 "evidence": final_state.get("evidence", {}),
                                 "semantic_context": final_state.get("semantic_context", {}),
+                                "needs_clarification": bool(
+                                    final_state.get("needs_clarification")
+                                ),
                                 "answer_card": answer_card.model_dump(mode="json"),
                             },
                         ),

@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "AgentScope ReAct + Cube 数据助手",
+    "locale": "zh-CN",
+    "output": "agentscope-react-tool-architecture.html",
+    "quality_profile": "showcase",
+    "viewBox": [1280, 760],
+    "views": [
+      {
+        "id": "ordinary-answer",
+        "label": "普通问答",
+        "focus": ["web", "api", "react-agent", "answer-card"],
+        "note": "ReActAgent 不调用工具，直接生成最终回答。"
+      },
+      {
+        "id": "data-answer",
+        "label": "数据问答",
+        "focus": ["web", "api", "react-agent", "cube-tool", "cube-workflow", "cube-api", "postgres", "answer-card"],
+        "note": "企业数据只能经过 query_cube_data 和 Cube 治理链路。"
+      },
+      {
+        "id": "memory",
+        "label": "多轮上下文",
+        "focus": ["react-agent", "session-store", "cube-tool"],
+        "note": "保存用户与最终回答，并单独保存可复用语义上下文。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "web",
+      "type": "frontend",
+      "label": "网页 / CLI",
+      "sublabel": "用户问题",
+      "pos": [40, 270],
+      "size": [140, 64]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "FastAPI + SSE",
+      "sublabel": "流式公开协议",
+      "pos": [235, 270],
+      "size": [150, 64]
+    },
+    {
+      "id": "react-agent",
+      "type": "backend",
+      "label": "ReActAgent",
+      "sublabel": "理解 + 决策 + 回答",
+      "tag": "AgentScope",
+      "pos": [450, 270],
+      "size": [170, 68]
+    },
+    {
+      "id": "session-store",
+      "type": "database",
+      "label": "SessionStore",
+      "sublabel": "对话 + 语义上下文",
+      "pos": [455, 95],
+      "size": [160, 64]
+    },
+    {
+      "id": "cube-tool",
+      "type": "backend",
+      "label": "query_cube_data",
+      "sublabel": "受治理的数据工具",
+      "pos": [700, 410],
+      "size": [175, 68]
+    },
+    {
+      "id": "cube-workflow",
+      "type": "backend",
+      "label": "Cube Workflow",
+      "sublabel": "语义 / 校验 / 确定性分析",
+      "pos": [930, 410],
+      "size": [190, 68]
+    },
+    {
+      "id": "cube-api",
+      "type": "cloud",
+      "label": "Cube",
+      "sublabel": "Semantic Model + API",
+      "pos": [930, 565],
+      "size": [190, 64]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "业务事实数据",
+      "pos": [700, 565],
+      "size": [175, 64]
+    },
+    {
+      "id": "answer-card",
+      "type": "frontend",
+      "label": "AnswerCard",
+      "sublabel": "文字 / 图表 / 来源 / 轨迹",
+      "pos": [930, 245],
+      "size": [190, 72]
+    }
+  ],
+  "connections": [
+    {"id": "submit", "from": "web", "to": "api", "label": "POST /messages", "variant": "emphasis", "labelAt": [208, 350]},
+    {"id": "delegate", "from": "api", "to": "react-agent", "label": "Msg + thread_id", "variant": "emphasis", "labelAt": [418, 352]},
+    {"id": "memory", "from": "session-store", "to": "react-agent", "label": "读写对话与语义上下文", "variant": "dashed", "fromSide": "bottom", "toSide": "top", "labelAt": [625, 215]},
+    {"id": "direct-answer", "from": "react-agent", "to": "answer-card", "label": "无需工具：直接回答", "variant": "emphasis", "labelAt": [775, 252]},
+    {"id": "tool-call", "from": "react-agent", "to": "cube-tool", "label": "数据问题：Tool Call", "variant": "security", "fromSide": "bottom", "toSide": "left", "labelAt": [660, 385]},
+    {"id": "governed-query", "from": "cube-tool", "to": "cube-workflow", "label": "原问题 + 权限 + 语义上下文", "variant": "security", "labelAt": [903, 494]},
+    {"id": "cube-query", "from": "cube-workflow", "to": "cube-api", "label": "validated Cube Query", "fromSide": "bottom", "toSide": "top", "labelAt": [1025, 492]},
+    {"id": "facts", "from": "cube-api", "to": "postgres", "label": "受治理查询", "variant": "security", "labelAt": [900, 645]},
+    {"id": "evidence", "from": "cube-workflow", "to": "answer-card", "label": "EvidencePack", "variant": "emphasis", "fromSide": "top", "toSide": "bottom", "labelAt": [1080, 365]},
+    {"id": "stream", "from": "answer-card", "to": "web", "label": "SSE：文字 / 图表 / 来源 / 轨迹", "variant": "dashed", "fromSide": "top", "toSide": "top", "via": [[1025, 45], [110, 45]], "labelAt": [310, 65]}
+  ],
+  "cards": [
+    {
+      "dot": "violet",
+      "title": "Agent 决策",
+      "items": ["普通问题直接回答", "业务数据问题调用 query_cube_data"]
+    },
+    {
+      "dot": "emerald",
+      "title": "数据边界",
+      "items": ["模型不生成 SQL", "数据库只允许 Cube 链路访问"]
+    },
+    {
+      "dot": "amber",
+      "title": "输出",
+      "items": ["Token 流式文本", "可回放 Query、结果与证据"]
+    }
+  ]
+}

@@ -67,6 +67,8 @@ views:
         use_when: [库存, 缺货, 可用库存, 在库库存, 预留库存]
         default_measure: inventory.stock_available
         default_time_dimension: inventory.snapshot_date
+        required_time_range: true
+        allowed_granularities: [day, week, month]
         preferred_dimensions: [inventory.region, inventory.product_category]
         forbidden_dimensions: [inventory.product_name]
         supported_intents: [metric_lookup, trend, breakdown]

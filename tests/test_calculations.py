@@ -29,7 +29,7 @@ def test_previous_period_keeps_calendar_month_boundaries():
     )
 
 
-def test_root_cause_normalizes_two_month_question_to_last_month():
+def test_root_cause_preserves_two_month_question_and_compares_previous_two_months():
     plan = ResolvedPlan(
         view="sales",
         measures=["sales.net_revenue"],
@@ -38,8 +38,8 @@ def test_root_cause_normalizes_two_month_question_to_last_month():
         date_range=(date(2026, 6, 1), date(2026, 7, 31)),
     )
     queries = dict(build_root_cause_queries(plan))
-    assert queries["current"].time_dimensions[0].date_range == ["2026-07-01", "2026-07-31"]
-    assert queries["previous"].time_dimensions[0].date_range == ["2026-06-01", "2026-06-30"]
+    assert queries["current"].time_dimensions[0].date_range == ["2026-06-01", "2026-07-31"]
+    assert queries["previous"].time_dimensions[0].date_range == ["2026-04-01", "2026-05-31"]
     assert queries["current"].dimensions == []
 
 

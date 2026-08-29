@@ -2,10 +2,11 @@ import asyncio
 from datetime import date
 
 import pytest
+
+from app.agent.skills import SkillRegistry
 from app.cube.catalog import SemanticCatalog
 from app.cube.contracts import AnalysisPlan
-from app.cube.workflow import build_cube_data_workflow
-from app.agent.skills import SkillRegistry
+from app.cube.workflow import _default_resolve, build_cube_data_workflow
 
 
 class FakeChunk:
@@ -16,6 +17,11 @@ class FakeChunk:
 class FakeCubeClient:
     async def load(self, query):
         return {"data": [{"sales.net_revenue": "434548.00"}]}
+
+
+class InventoryCubeClient:
+    async def load(self, query):
+        return {"data": [{"inventory.stock_available": "120"}]}
 
 
 class BreakdownCubeClient:
@@ -86,11 +92,29 @@ class BlockingAnswerer:
 
 def sales_catalog():
     return SemanticCatalog.from_meta({
+        "version": "cube-model-v1",
         "cubes": [{
             "name": "sales",
             "type": "view",
+            "meta": {"ai_context": {
+                "business_domain": "sales",
+                "default_measure": "sales.net_revenue",
+                "default_time_dimension": "sales.order_date",
+                "query_notes": ["商品分析优先使用类目"],
+            }},
             "measures": [
-                {"name": "sales.net_revenue", "type": "number", "meta": {"ai_context": {"aliases": ["销售额"]}}},
+                {
+                    "name": "sales.net_revenue",
+                    "type": "number",
+                    "description": "已完成订单的净销售额",
+                    "meta": {"ai_context": {
+                        "aliases": ["销售额"],
+                        "definition": "支付金额扣除退款金额",
+                        "formula": "pay_amount - refund_amount",
+                        "do_not_use_when": ["查询原始支付金额"],
+                        "caveats": ["不包含未完成订单"],
+                    }},
+                },
                 {"name": "sales.order_count", "type": "number"},
             ],
             "dimensions": [
@@ -99,6 +123,61 @@ def sales_catalog():
             ],
         }],
     })
+
+
+def inventory_catalog_with_defaults():
+    return SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "inventory",
+            "type": "view",
+            "meta": {"ai_context": {
+                "default_measure": "inventory.stock_available",
+                "default_time_dimension": "inventory.snapshot_date",
+            }},
+            "measures": [{"name": "inventory.stock_available", "type": "number"}],
+            "dimensions": [{"name": "inventory.snapshot_date", "type": "time"}],
+        }],
+    })
+
+
+def test_member_resolution_uses_cube_defaults_when_the_plan_omits_members():
+    plan = AnalysisPlan(
+        subject="inventory",
+        intent="metric_lookup",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    try:
+        resolved = _default_resolve(plan, inventory_catalog_with_defaults())
+    except KeyError as exc:
+        pytest.fail(f"Cube defaults were not applied: {exc}")
+
+    assert resolved.measures == ["inventory.stock_available"]
+    assert resolved.time_dimension == "inventory.snapshot_date"
+
+
+@pytest.mark.asyncio
+async def test_workflow_persists_the_resolved_cube_default_for_follow_up_turns():
+    plan = AnalysisPlan(
+        subject="inventory",
+        intent="metric_lookup",
+        date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+    )
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=InventoryCubeClient(),
+        catalog=inventory_catalog_with_defaults(),
+        planner=lambda question, context: plan,
+    )
+
+    result = await workflow({"question": "查询2026年7月库存"})
+
+    assert result["cube_query"]["measures"] == ["inventory.stock_available"]
+    assert result["cube_query"]["timeDimensions"][0]["dimension"] == (
+        "inventory.snapshot_date"
+    )
+    assert result["semantic_context"]["metric_concept"] == (
+        "inventory.stock_available"
+    )
 
 
 @pytest.mark.asyncio
@@ -118,6 +197,19 @@ async def test_workflow_runs_single_sales_query_without_llm_or_database():
     assert result["selected_skill"] == "sales_analytics"
     assert result["cube_query"]["measures"] == ["sales.net_revenue"]
     assert result["answer"].startswith("查询完成")
+    assert result["evidence_pack"].semantic_context == {
+        "view": "sales",
+        "measure": "sales.net_revenue",
+        "description": "已完成订单的净销售额",
+        "definition": "支付金额扣除退款金额",
+        "formula": "pay_amount - refund_amount",
+        "constraints": {},
+        "caveats": ["不包含未完成订单"],
+        "do_not_use_when": ["查询原始支付金额"],
+        "business_domain": "sales",
+        "query_notes": ["商品分析优先使用类目"],
+        "model_version": "cube-model-v1",
+    }
 
 
 @pytest.mark.asyncio

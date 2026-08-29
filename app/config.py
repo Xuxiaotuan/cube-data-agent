@@ -19,7 +19,10 @@ class Settings(BaseSettings):
     deepseek_thinking_mode: str = Field(default="disabled", alias="DEEPSEEK_THINKING_MODE")
 
     cube_api_url: str = Field(default="http://localhost:4000/cubejs-api/v1", alias="CUBE_API_URL")
-    cube_api_secret: str = Field(default="local-cube-secret", alias="CUBE_API_SECRET")
+    cube_api_secret: str = Field(
+        default="development-only-cube-secret-32-bytes",
+        alias="CUBE_API_SECRET",
+    )
     cube_timeout_seconds: float = Field(default=30.0, alias="CUBE_TIMEOUT_SECONDS")
     cube_token_ttl_seconds: int = Field(default=300, alias="CUBE_TOKEN_TTL_SECONDS")
 

@@ -25,7 +25,7 @@ services:
         condition: service_started
     environment:
       CUBEJS_DEV_MODE: "false"
-      CUBEJS_API_SECRET: ${CUBE_API_SECRET:-local-cube-secret}
+      CUBEJS_API_SECRET: ${CUBE_API_SECRET:-development-only-cube-secret-32-bytes}
       CUBEJS_DB_TYPE: postgres
       CUBEJS_DB_HOST: postgres
       CUBEJS_DB_PORT: 5432

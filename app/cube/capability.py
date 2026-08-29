@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import Any
 
-from app.agent.capabilities import SkillExecutionContext, TextEmitter
 from app.auth import Principal, create_cube_token
 from app.config import Settings
 from app.cube.catalog import SemanticCatalog
@@ -14,8 +13,11 @@ from app.cube.workflow import build_cube_data_workflow
 from app.state import AgentState
 
 
+TextEmitter = Callable[[str], Awaitable[None]]
+
+
 class CubeCapability:
-    """Lazy, request-scoped Cube access shared by Team Skills."""
+    """Lazy, request-scoped access for the governed Cube tool."""
 
     def __init__(
         self,
@@ -80,23 +82,3 @@ class CubeCapability:
                 return await workflow(state)
         finally:
             self._text_emitter.reset(emitter_token)
-
-
-def build_cube_runner() -> Callable[
-    [SkillExecutionContext], Awaitable[dict[str, Any]]
-]:
-    """Adapt the request-scoped Cube capability to a Team Skill runner."""
-
-    async def run(context: SkillExecutionContext) -> dict[str, Any]:
-        claims = context.state.get("request_principal")
-        if not claims or not claims.get("role"):
-            raise RuntimeError("Cube capability requires a request principal")
-        principal = Principal(role=claims["role"], region=claims.get("region"))
-        cube = context.capabilities["cube_query"]
-        return await cube.invoke(
-            context.state,
-            principal,
-            emit_text=context.emit_text,
-        )
-
-    return run

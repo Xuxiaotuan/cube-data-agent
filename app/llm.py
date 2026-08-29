@@ -29,6 +29,13 @@ class AgentScopeChatModel:
             },
         )
 
+    @property
+    def raw_model(self):
+        return self._model
+
+    async def aclose(self) -> None:
+        await self._model.client.close()
+
     async def astream(self, messages: Sequence[Message]) -> AsyncIterator[str]:
         response = await self._model(self._format_messages(messages))
         previous = ""

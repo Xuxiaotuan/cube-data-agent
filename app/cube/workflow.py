@@ -28,7 +28,6 @@ from app.cube.tools import CubeTools
 from app.state import AgentState
 from app.streaming import stream_llm_text
 
-
 PLANNER_SYSTEM = """你是一个受治理的数据分析计划器。只输出符合 schema 的 AnalysisPlan。
 不要生成 SQL、表名、Cube Query 或任何底层字段。
 如果用户没有明确时间范围，根据对话上下文补全；无法补全时仍使用上下文中的已确认时间。
@@ -37,16 +36,21 @@ PLANNER_SYSTEM = """你是一个受治理的数据分析计划器。只输出符
 
 def _default_resolve(plan: AnalysisPlan, catalog: SemanticCatalog) -> ResolvedPlan:
     view = plan.subject
-    measure = catalog.resolve_concept(view, plan.metric_concept, "measure")
+    context = catalog.view_ai_context(view)
+    measure_concept = plan.metric_concept or context.get("default_measure")
+    if not measure_concept:
+        raise ValueError(f"view has no default measure: {view}")
+    measure = catalog.resolve_concept(view, measure_concept, "measure")
     dimensions = [
         catalog.resolve_concept(view, item, "dimension")
         for item in plan.dimension_concepts
     ]
-    time_dimension = catalog.resolve_concept(
-        view,
-        plan.time_dimension_concept,
-        "dimension",
+    time_dimension_concept = (
+        plan.time_dimension_concept or context.get("default_time_dimension")
     )
+    if not time_dimension_concept:
+        raise ValueError(f"view has no default time dimension: {view}")
+    time_dimension = catalog.resolve_concept(view, time_dimension_concept, "dimension")
     filters = [
         CubeFilter(
             member=catalog.resolve_concept(view, item.field, "dimension"),
@@ -141,10 +145,6 @@ class CubeDataWorkflow:
             for key in (
                 "question",
                 "request_principal",
-                "route_type",
-                "team_skill",
-                "route_confidence",
-                "route_reason",
                 "turn_operation",
                 "turn_patch",
             )
@@ -177,8 +177,10 @@ class CubeDataWorkflow:
                 ),
                 (
                     "human",
-                    f"当前问题：{state['question']}\n"
-                    f"已确认上下文：{state.get('semantic_frame') or state.get('semantic_context', {})}",
+                    (
+                        f"当前问题：{state['question']}\n"
+                        f"已确认上下文：{state.get('semantic_frame') or state.get('semantic_context', {})}"
+                    ),
                 ),
             ]
             plan = await self.llm.ainvoke_structured(AnalysisPlan, messages)
@@ -367,6 +369,14 @@ class CubeDataWorkflow:
                 raw_data.get("current", {}) if isinstance(raw_data, dict) else {}
             )
             calculations = raw_data if isinstance(raw_data, dict) else {}
+        resolved = state["resolved_plan"]
+        measure_name = resolved.measures[0]
+        measure = self.catalog.member(resolved.view, measure_name)
+        measure_context = self.catalog.member_ai_context(
+            resolved.view,
+            measure_name,
+        )
+        view_context = self.catalog.view_ai_context(resolved.view)
         evidence_pack = EvidencePack(
             intent=plan.intent,
             query_summary={"query": evidence.get("query")},
@@ -375,6 +385,19 @@ class CubeDataWorkflow:
             key_values=key_values,
             calculations=calculations,
             time_range=time_range,
+            semantic_context={
+                "view": resolved.view,
+                "measure": measure_name,
+                "description": measure.description if measure else None,
+                "definition": measure_context.get("definition"),
+                "formula": measure_context.get("formula"),
+                "constraints": measure_context.get("constraints", {}),
+                "caveats": measure_context.get("caveats", []),
+                "do_not_use_when": measure_context.get("do_not_use_when", []),
+                "business_domain": view_context.get("business_domain"),
+                "query_notes": view_context.get("query_notes", []),
+                "model_version": self.catalog.model_version,
+            },
         )
         return {"evidence": evidence, "evidence_pack": evidence_pack}
 
@@ -418,8 +441,10 @@ class CubeDataWorkflow:
             "answer": answer,
             "semantic_context": {
                 "view": plan.subject,
-                "metric_concept": plan.metric_concept,
-                "dimension_concepts": plan.dimension_concepts,
+                "metric_concept": plan.metric_concept or state["resolved_plan"].measures[0],
+                "dimension_concepts": (
+                    plan.dimension_concepts or state["resolved_plan"].dimensions
+                ),
                 "date_range": [
                     plan.date_range[0].isoformat(),
                     plan.date_range[1].isoformat(),

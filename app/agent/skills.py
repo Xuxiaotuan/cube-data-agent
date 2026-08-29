@@ -6,8 +6,8 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.cube.contracts import AnalysisPlan
 from app.cube.catalog import SemanticCatalog
+from app.cube.contracts import AnalysisPlan
 
 
 class SkillDefinition(BaseModel):
@@ -32,7 +32,7 @@ class SkillRegistry:
         self.skills = skills
 
     @classmethod
-    def from_directory(cls, directory: str | Path = "skills") -> "SkillRegistry":
+    def from_directory(cls, directory: str | Path = "skills") -> SkillRegistry:
         root = Path(directory)
         catalog_path = root / "catalog.yaml"
         payload = yaml.safe_load(catalog_path.read_text(encoding="utf-8")) or {}
@@ -110,6 +110,34 @@ class SkillRegistry:
                     continue
                 if not catalog.has_view(view):
                     raise ValueError(f"skill {skill.name} references unknown view: {view}")
+                context = catalog.view_ai_context(view)
+                cube_intents = set(context.get("supported_intents", []))
+                unsupported = set(skill.supported_intents) - cube_intents
+                if cube_intents and unsupported:
+                    raise ValueError(
+                        f"Cube does not allow intent for view {view}: "
+                        f"{', '.join(sorted(unsupported))}"
+                    )
+                cube_default_measure = context.get("default_measure")
+                if (
+                    cube_default_measure
+                    and skill.default_measure
+                    and cube_default_measure != skill.default_measure
+                ):
+                    raise ValueError(
+                        f"skill {skill.name} default measure disagrees with Cube: "
+                        f"{skill.default_measure} != {cube_default_measure}"
+                    )
+                cube_default_time = context.get("default_time_dimension")
+                if (
+                    cube_default_time
+                    and skill.default_time_dimension
+                    and cube_default_time != skill.default_time_dimension
+                ):
+                    raise ValueError(
+                        f"skill {skill.name} default time dimension disagrees with Cube: "
+                        f"{skill.default_time_dimension} != {cube_default_time}"
+                    )
             for member_name, kind in (
                 (skill.default_measure, "measure"),
                 (skill.default_time_dimension, "dimension"),

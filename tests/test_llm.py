@@ -10,12 +10,21 @@ class StructuredReply(BaseModel):
     answer: str
 
 
+class FakeAsyncClient:
+    def __init__(self):
+        self.closed = False
+
+    async def close(self):
+        self.closed = True
+
+
 class FakeAgentScopeModel:
     instances = []
 
     def __init__(self, **kwargs):
         self.init_kwargs = kwargs
         self.calls = []
+        self.client = FakeAsyncClient()
         self.instances.append(self)
 
     async def __call__(self, messages, *, structured_model=None):
@@ -37,6 +46,22 @@ def settings():
         deepseek_base_url="https://deepseek.invalid",
         deepseek_thinking_mode="disabled",
     )
+
+
+@pytest.mark.asyncio
+async def test_chat_model_closes_agentscope_http_client(monkeypatch):
+    FakeAgentScopeModel.instances.clear()
+    monkeypatch.setattr(
+        llm_module,
+        "agentscope_model",
+        SimpleNamespace(OpenAIChatModel=FakeAgentScopeModel),
+        raising=False,
+    )
+    model = llm_module.build_chat_model(settings())
+
+    await model.aclose()
+
+    assert FakeAgentScopeModel.instances[0].client.closed is True
 
 
 @pytest.mark.asyncio

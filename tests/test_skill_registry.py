@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 
 from app.agent.skills import SkillRegistry
-from app.cube.contracts import AnalysisPlan
 from app.cube.catalog import SemanticCatalog
+from app.cube.contracts import AnalysisPlan
 
 
 def test_registry_loads_skill_metadata_and_patterns():
@@ -56,3 +56,37 @@ def test_registry_validates_defaults_against_cube_catalog():
         "dimensions": [{"name": "sales.order_date"}],
     }]})
     registry.validate_against_catalog(catalog, {"sales"})
+
+
+def test_registry_rejects_skill_intent_not_allowed_by_cube_ai_context():
+    registry = SkillRegistry.from_directory(Path("skills"))
+    catalog = SemanticCatalog.from_meta({"cubes": [{
+        "name": "sales",
+        "type": "view",
+        "meta": {"ai_context": {"supported_intents": ["metric_lookup"]}},
+        "measures": [{"name": "sales.net_revenue"}],
+        "dimensions": [{"name": "sales.order_date"}],
+    }]})
+
+    with pytest.raises(ValueError, match="Cube does not allow intent"):
+        registry.validate_against_catalog(catalog, {"sales"})
+
+
+def test_registry_rejects_default_measure_that_disagrees_with_cube_ai_context():
+    registry = SkillRegistry.from_directory(Path("skills"))
+    catalog = SemanticCatalog.from_meta({"cubes": [{
+        "name": "sales",
+        "type": "view",
+        "meta": {"ai_context": {
+            "default_measure": "sales.gross_revenue",
+            "default_time_dimension": "sales.order_date",
+        }},
+        "measures": [
+            {"name": "sales.net_revenue"},
+            {"name": "sales.gross_revenue"},
+        ],
+        "dimensions": [{"name": "sales.order_date"}],
+    }]})
+
+    with pytest.raises(ValueError, match="default measure disagrees with Cube"):
+        registry.validate_against_catalog(catalog, {"sales"})

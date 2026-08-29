@@ -50,7 +50,7 @@ def test_audit_store_does_not_count_non_cube_run_as_query(tmp_path):
     store = AuditStore(path)
     store.record(
         run_id="run-chat", thread_id="thread-1", query={}, queries=[],
-        skill="general_chat", capabilities_used=[], model_version=None,
+        skill=None, capabilities_used=[], model_version=None,
         latency_ms=5, result_row_count=None,
     )
     with sqlite3.connect(path) as conn:

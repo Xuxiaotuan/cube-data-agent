@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -11,8 +12,15 @@ from app.cube.query import CubeQueryCompiler
 
 def previous_period(start: date, end: date) -> tuple[date, date]:
     previous_end = start - timedelta(days=1)
-    if start.day == 1:
-        return previous_end.replace(day=1), previous_end
+    if start.day == 1 and end.day == monthrange(end.year, end.month)[1]:
+        month_count = (end.year - start.year) * 12 + end.month - start.month + 1
+        previous_start_month = start.year * 12 + start.month - 1 - month_count
+        previous_start = date(
+            previous_start_month // 12,
+            previous_start_month % 12 + 1,
+            1,
+        )
+        return previous_start, previous_end
     days = (end - start).days + 1
     return previous_end - timedelta(days=days - 1), previous_end
 
@@ -31,8 +39,6 @@ def build_root_cause_query_specs(
     if plan.date_range is None or plan.time_dimension is None:
         raise ValueError("root cause analysis requires a date range and time dimension")
     current_start, current_end = plan.date_range
-    if (current_start.year, current_start.month) != (current_end.year, current_end.month):
-        current_start = current_end.replace(day=1)
     previous_start, previous_end = previous_period(current_start, current_end)
     rule = decomposition_rule or {}
     configured_measures = rule.get("measures") or plan.measures
@@ -48,7 +54,7 @@ def build_root_cause_query_specs(
             "measures": measures,
             "dimensions": [],
             "date_range": date_range,
-            "granularity": "month",
+            "granularity": None,
         })
         specs.append(AnalysisQuerySpec(
             query_id=label,
@@ -69,7 +75,7 @@ def build_root_cause_query_specs(
                 "measures": [primary_measure],
                 "dimensions": [dimension],
                 "date_range": date_range,
-                "granularity": "month",
+                "granularity": None,
             })
             specs.append(AnalysisQuerySpec(
                 query_id=f"{breakdown_id}_{period_name}",
@@ -105,23 +111,25 @@ def calculate_driver_contributions(
             "delta": delta,
             "contribution": contribution(delta, total_delta),
         })
-    rows.sort(key=lambda row: abs(row["contribution"] or Decimal("0")), reverse=True)
+    rows.sort(key=lambda row: abs(row["contribution"] or Decimal(0)), reverse=True)
     selection = driver_selection or {}
     minimum = Decimal(str(selection.get("min_abs_contribution", 0)))
-    rows = [row for row in rows if abs(row["contribution"] or Decimal("0")) >= minimum]
+    rows = [row for row in rows if abs(row["contribution"] or Decimal(0)) >= minimum]
     top_k = selection.get("top_k")
-    if top_k is not None:
-        rows = rows[: int(top_k)]
     coverage = selection.get("cumulative_coverage")
     if coverage is not None:
         target = Decimal(str(coverage))
         selected: list[dict[str, Any]] = []
-        total_abs = sum((abs(row["contribution"] or Decimal("0")) for row in rows), Decimal("0"))
-        running = Decimal("0")
+        total_abs = sum((abs(row["contribution"] or Decimal(0)) for row in rows), Decimal(0))
+        running = Decimal(0)
         for row in rows:
+            if top_k is not None and len(selected) >= int(top_k):
+                break
             selected.append(row)
-            running += abs(row["contribution"] or Decimal("0"))
+            running += abs(row["contribution"] or Decimal(0))
             if total_abs == 0 or running / total_abs >= target:
                 break
         rows = selected
+    elif top_k is not None:
+        rows = rows[: int(top_k)]
     return rows

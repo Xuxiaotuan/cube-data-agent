@@ -58,6 +58,7 @@ class EvidenceReference(BaseModel):
     query: dict[str, Any] = Field(default_factory=dict)
     rows: list[dict[str, Any]] = Field(default_factory=list)
     row_count: int = 0
+    semantic_context: dict[str, Any] = Field(default_factory=dict)
 
 
 class MetricValue(BaseModel):
@@ -101,11 +102,8 @@ class AnswerCard(BaseModel):
     trace: list[TraceStep] = Field(default_factory=list)
 
     @classmethod
-    def from_state(cls, state: dict[str, Any]) -> "AnswerCard":
+    def from_state(cls, state: dict[str, Any]) -> AnswerCard:
         state = dict(state)
-        if state.get("team_skill") == "general_chat" or state.get("selected_skill") == "general_chat":
-            for key in ("evidence_pack", "evidence", "cube_queries", "cube_query", "cube_results", "analysis_plan", "semantic_frame"):
-                state.pop(key, None)
         pack = state.get("evidence_pack")
         payload = pack.model_dump() if hasattr(pack, "model_dump") else (pack or {})
         evidence = state.get("evidence", {})
@@ -116,6 +114,7 @@ class AnswerCard(BaseModel):
             if isinstance(item, dict)
         }
         result_sets = payload.get("result_sets", [])
+        semantic_context = payload.get("semantic_context", {})
         references = [
             EvidenceReference(
                 id=item.get("query_id", f"result_{index}"),
@@ -123,6 +122,7 @@ class AnswerCard(BaseModel):
                 query=query_by_id.get(item.get("query_id", ""), query if index == 0 else {}),
                 rows=item.get("rows", []),
                 row_count=item.get("row_count", len(item.get("rows", []))),
+                semantic_context=semantic_context,
             )
             for index, item in enumerate(result_sets)
         ]
@@ -135,6 +135,7 @@ class AnswerCard(BaseModel):
                     query=reference.query,
                     rows=[row],
                     row_count=1,
+                    semantic_context=reference.semantic_context,
                 ))
         references.extend(row_references)
         source_ref = references[0].id if references else None
@@ -182,18 +183,6 @@ class AnswerCard(BaseModel):
         if visualizations:
             metrics = []
         trace: list[TraceStep] = []
-        if state.get("team_skill") or state.get("route_type"):
-            trace.append(TraceStep(
-                id="route",
-                title="Skill 路由",
-                summary=f"已选择团队能力：{state.get('team_skill') or state.get('route_type')}",
-                input=state.get("question"),
-                output={
-                    "route_type": state.get("route_type"),
-                    "team_skill": state.get("team_skill"),
-                    "reason": state.get("route_reason"),
-                },
-            ))
         if state.get("semantic_frame") or state.get("analysis_plan"):
             trace.append(TraceStep(
                 id="semantic",
@@ -225,7 +214,7 @@ class AnswerCard(BaseModel):
                 summary=(
                     "基于已验证的数据结果生成回答"
                     if state.get("evidence_pack")
-                    else "根据通用对话上下文生成回答"
+                    else "根据对话上下文生成回答"
                 ),
                 input=payload if payload else state.get("question"),
                 output=state.get("answer"),

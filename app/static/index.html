@@ -4,29 +4,36 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Cube Data Agent</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;700&amp;family=JetBrains+Mono:wght@400;700&amp;display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/static/tokens.css?v=15" />
+    <link rel="stylesheet" href="/static/styles.css?v=15" />
   </head>
   <body>
-    <main class="shell">
-      <header class="hero">
-        <div>
-          <p class="eyebrow">AGENTSCOPE · TEAM SKILL · CUBE</p>
-          <h1>业务分析对话台</h1>
-          <p class="subtitle">文字解释、可视化结果，以及每个数字背后的数据来源。</p>
-        </div>
-        <div class="connection"><span></span>本地运行</div>
-      </header>
-
+    <header class="app-header">
+      <a class="wordmark" href="/" aria-label="Cube Data Agent 首页"><span aria-hidden="true">$</span> cube-agent</a>
       <nav class="view-nav" aria-label="主导航">
-        <button id="conversation-nav" class="active" type="button" aria-controls="conversation-view" aria-selected="true">对话</button>
-        <button id="semantic-nav" type="button" aria-controls="semantic-workspace" aria-selected="false">业务语义</button>
+        <button id="conversation-nav" class="active" type="button" aria-controls="conversation-view" aria-selected="true">--chat</button>
+        <button id="semantic-nav" type="button" aria-controls="semantic-workspace" aria-selected="false">--ontology</button>
+        <span class="terminal-caret" aria-hidden="true">▮</span>
       </nav>
+      <div class="connection"><span aria-hidden="true"></span>local</div>
+    </header>
 
-      <section id="conversation-view">
+    <main class="app-shell">
+      <section id="conversation-view" class="chat-workspace">
+        <header class="view-heading chat-heading">
+          <div>
+            <h1>业务分析对话 <span>Business Analysis Chat</span></h1>
+            <p>直接提问。需要数据时，系统会调用团队能力、Cube 与业务语义，并保留证据。</p>
+          </div>
+          <code>session / web</code>
+        </header>
         <section id="conversation" class="conversation" aria-live="polite">
           <article class="message assistant welcome">
             <div class="avatar">AI</div>
-            <div class="bubble"><strong>你好，我可以帮你分析业务数据。</strong><br />试试：查询 2026 年 7 月销售额，或按区域拆分。</div>
+            <div class="bubble"><strong>可以直接问业务问题。</strong><br />例如：“查询 2026 年 7 月销售额，按区域拆分，并说明华南数据的业务语义来源。”</div>
           </article>
         </section>
 
@@ -41,52 +48,79 @@
       </section>
 
       <section id="semantic-workspace" class="semantic-workspace" hidden aria-labelledby="semantic-title">
-        <div class="workspace-heading">
+        <header class="view-heading ontology-heading">
           <div>
-            <p class="eyebrow">ONTOLOGY GOVERNANCE</p>
-            <h2 id="semantic-title">业务语义</h2>
-            <p>查看已发布的业务对象、关系、事件与 Cube 绑定；修正需要审核后才会发布。</p>
+            <h1 id="semantic-title">业务语义拓扑 <span>Business Ontology</span></h1>
+            <p>对象、关系、事件与 Cube 指标在同一张治理地图中。选择节点或连线查看与修正。</p>
           </div>
-          <div id="ontology-request-status" class="workspace-status" role="status" aria-live="polite">选择类型以加载已发布语义。</div>
-        </div>
-        <div class="semantic-layout">
-          <aside class="semantic-catalog" aria-label="业务语义目录">
+          <div class="ontology-toolbar">
             <div id="development-identity-field" class="development-identity-field" hidden>
-              <label for="development-identity">本地演示身份</label>
+              <label for="development-identity">本地身份</label>
               <select id="development-identity">
-                <option value="editor">编辑者</option>
-                <option value="reviewer">审核者</option>
+                <option value="editor">编辑者 / Editor</option>
+                <option value="reviewer">审核者 / Reviewer</option>
               </select>
             </div>
-            <label for="ontology-kind">语义类型</label>
-            <select id="ontology-kind">
-              <option value="object">业务对象</option>
-              <option value="link">业务关系</option>
-              <option value="event">业务事件</option>
-              <option value="binding">Cube 绑定</option>
-              <option value="metric_reference">指标引用</option>
-            </select>
-            <button id="load-ontology-catalog" type="button" disabled>加载已发布语义</button>
-            <label for="ontology-review-change-id">审核请求 ID</label>
-            <input id="ontology-review-change-id" type="text" autocomplete="off" placeholder="输入 change ID" />
-            <button id="load-ontology-change" type="button" disabled>加载待审请求</button>
-            <div id="ontology-source-list" class="ontology-source-list" aria-live="polite"></div>
-          </aside>
-          <section id="semantic-detail" class="semantic-detail" aria-live="polite">
-            <p>从左侧选择一条已发布语义以查看详情。</p>
+            <button id="refresh-ontology-topology" class="toolbar-button" type="button">刷新 / Refresh</button>
+          </div>
+        </header>
+        <div id="ontology-request-status" class="workspace-status" role="status" aria-live="polite">打开业务语义工作区后自动同步已发布拓扑。</div>
+        <div class="semantic-layout">
+          <section class="topology-panel" aria-labelledby="topology-title">
+            <div class="topology-meta">
+              <div>
+                <h2 id="topology-title">已发布语义图 / Published Graph</h2>
+                <p id="ontology-topology-stats">等待同步</p>
+              </div>
+              <ul class="topology-legend" aria-label="拓扑图例">
+                <li><i class="legend-object"></i>对象 / Object</li>
+                <li><i class="legend-event"></i>事件 / Event</li>
+                <li><i class="legend-cube"></i>语义 / Semantic</li>
+                <li><i class="legend-edge"></i>关系 / Relation</li>
+              </ul>
+            </div>
+            <div class="topology-controls">
+              <label for="ontology-view-select">
+                语义视图 / View
+                <select id="ontology-view-select" aria-label="语义视图"></select>
+              </label>
+              <label for="ontology-search">
+                查找对象 / Search
+                <input id="ontology-search" type="search" autocomplete="off" placeholder="名称、类型或 Cube 成员" />
+              </label>
+              <button id="ontology-clear-focus" type="button" hidden>显示当前视图 / Reset</button>
+            </div>
+            <div id="ontology-topology" class="ontology-topology" aria-label="业务语义拓扑图"></div>
           </section>
+          <aside class="ontology-inspector" aria-label="语义详情与审核">
+            <div class="review-loader">
+              <label for="ontology-review-change-id">待审请求 / Review request</label>
+              <div>
+                <input id="ontology-review-change-id" type="text" autocomplete="off" placeholder="change ID" />
+                <button id="load-ontology-change" type="button" disabled>加载 / Load</button>
+              </div>
+            </div>
+            <section id="semantic-detail" class="semantic-detail" aria-live="polite">
+              <p>选择拓扑节点或关系，查看版本、有效期、证据与治理操作。</p>
+            </section>
+          </aside>
         </div>
       </section>
     </main>
 
+    <footer class="system-bar">
+      <span>AgentScope / Team Skills / Cube / Local Ontology</span>
+      <span>L5-oriented governed analysis · POC</span>
+    </footer>
+
     <aside id="source-drawer" class="drawer" aria-hidden="true">
       <button id="close-drawer" class="close" aria-label="关闭来源">×</button>
-      <p class="eyebrow">EVIDENCE</p>
+      <p class="drawer-label">evidence</p>
       <h2>数据来源</h2>
       <pre id="source-content"></pre>
       <div id="semantic-source-content"></div>
     </aside>
     <div id="drawer-backdrop" class="backdrop" hidden></div>
-    <script src="/static/app.js?v=12" defer></script>
+    <script src="/static/app.js?v=15" defer></script>
   </body>
 </html>

@@ -44,12 +44,27 @@ class OntologyCapability:
             valid_on=valid_on,
             principal=principal,
         )
+        related_object_ids = sorted(
+            {
+                endpoint_id
+                for link in links
+                for endpoint_id in (link.source_object_id, link.target_object_id)
+                if endpoint_id != item.object_id
+            }
+        )
+        related_objects = [
+            await self._gateway.get_object(related_id, principal=principal)
+            for related_id in related_object_ids
+        ]
         bindings = await self._gateway.get_dimension_bindings(
             {object_id},
             principal=principal,
         )
         return {
-            "object": item.model_dump(mode="json"),
+            "objects": [
+                item.model_dump(mode="json"),
+                *(related.model_dump(mode="json") for related in related_objects),
+            ],
             "links": [link.model_dump(mode="json") for link in links],
             "dimension_bindings": [binding.model_dump(mode="json") for binding in bindings],
         }
@@ -69,4 +84,3 @@ class OntologyCapability:
             principal=principal,
         )
         return {"events": [event.model_dump(mode="json") for event in events]}
-

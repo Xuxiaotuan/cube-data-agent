@@ -6,11 +6,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Awaitable, cast
+from urllib.parse import quote
 from uuid import uuid4
 
 from agentscope.message import TextBlock
 from agentscope.tool import Toolkit, ToolResponse
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from app.auth import Principal
 from app.cube.contracts import EvidencePack
@@ -142,6 +143,66 @@ def _merge_unique(target: dict[str, dict[str, Any]], key: str, value: dict[str, 
     if existing is not None and existing != value:
         raise ValueError(f"conflicting ontology evidence: {key}")
     target[key] = value
+
+
+def _evidence_component(value: str) -> str:
+    return quote(value, safe="")
+
+
+def _cube_claim_refs(
+    evidence: EvidencePack,
+    bindings: list[DimensionBinding],
+) -> list[str]:
+    all_rows: list[str] = []
+    bound_rows: list[str] = []
+    for result in evidence.result_sets:
+        query_id = _evidence_component(result.query_id)
+        for index, row in enumerate(result.rows):
+            reference = f"cube:{query_id}:row:{index}"
+            all_rows.append(reference)
+            if any(
+                binding.cube_member_id in result.columns
+                and str(row.get(binding.cube_member_id)) == binding.cube_filter_value
+                for binding in bindings
+            ):
+                bound_rows.append(reference)
+    if bound_rows:
+        return bound_rows
+    if all_rows:
+        return all_rows
+    return [
+        *(f"cube:key:{_evidence_component(key)}" for key in evidence.key_values),
+        *(
+            f"cube:calculation:{_evidence_component(key)}"
+            for key in evidence.calculations
+        ),
+    ]
+
+
+def _ontology_claim_refs(state: TurnCapabilityState) -> list[str]:
+    return [
+        *(
+            f"ontology:object:{_evidence_component(object_id)}"
+            for object_id in state.ontology_objects
+        ),
+        *(
+            f"ontology:link:{_evidence_component(link_id)}"
+            for link_id in state.ontology_links
+        ),
+        *(
+            f"ontology:event:{_evidence_component(event_id)}"
+            for event_id in state.ontology_events
+        ),
+    ]
+
+
+def _optional_claim_statement(value: str | None, field: str) -> str | None:
+    if value is None:
+        return None
+    normalized = " ".join(value.split())
+    if not normalized:
+        raise ToolContractInputError(f"{field} must not be blank")
+    return normalized
 
 
 def _collect_ontology_payload(state: TurnCapabilityState, payload: Mapping[str, Any]) -> None:
@@ -339,8 +400,16 @@ def build_turn_toolkit(
             )
             return response
 
-        async def finalize_hybrid_analysis(claims: list[dict[str, Any]]) -> ToolResponse:
-            """Validate cross-system facts, associations, hypotheses, and recommendations."""
+        async def finalize_hybrid_analysis(
+            hypothesis: str | None = None,
+            recommendation: str | None = None,
+        ) -> ToolResponse:
+            """Finalize Cube and Ontology evidence without supplying claim IDs or refs.
+
+            Leave both fields empty for factual source mapping. Add a one-line
+            hypothesis only for an explicitly unconfirmed interpretation, and a
+            one-line recommendation only when the user asks for a next step.
+            """
 
             def operation() -> dict[str, Any]:
                 state.require_clean_evidence_sources()
@@ -348,29 +417,86 @@ def build_turn_toolkit(
                 if state.cube_result is None:
                     raise ValueError("hybrid analysis requires Cube evidence")
                 cube_evidence = EvidencePack.model_validate(state.cube_result.get("evidence_pack"))
-                try:
-                    validated_claims = [Claim.model_validate(item) for item in claims]
-                except ValidationError as exc:
-                    raise ToolContractInputError(
-                        "claims do not satisfy the hybrid evidence tool contract"
-                    ) from exc
+                hypothesis_text = _optional_claim_statement(hypothesis, "hypothesis")
+                recommendation_text = _optional_claim_statement(
+                    recommendation,
+                    "recommendation",
+                )
+                ontology_objects = [
+                    _OBJECT_ADAPTER.validate_python(item)
+                    for item in state.ontology_objects.values()
+                ]
+                ontology_links = [
+                    OntologyLink.model_validate(item) for item in state.ontology_links.values()
+                ]
+                ontology_events = [
+                    _EVENT_ADAPTER.validate_python(item)
+                    for item in state.ontology_events.values()
+                ]
+                dimension_bindings = [
+                    DimensionBinding.model_validate(item)
+                    for item in state.dimension_bindings.values()
+                ]
+                cube_refs = _cube_claim_refs(cube_evidence, dimension_bindings)
+                ontology_refs = _ontology_claim_refs(state)
+                if not cube_refs or not ontology_refs:
+                    raise ValueError("hybrid analysis requires evidence from both systems")
+                relationship_kind = (
+                    "temporal_dimension_association"
+                    if ontology_events and dimension_bindings
+                    else "temporal_association"
+                    if ontology_events
+                    else "dimension_association"
+                )
+                validated_claims = [
+                    Claim(
+                        id="cube-fact",
+                        type="fact",
+                        fact_kind="cube_observation",
+                        evidence_refs=cube_refs,
+                    ),
+                    Claim(
+                        id="ontology-fact",
+                        type="fact",
+                        fact_kind="ontology_observation",
+                        evidence_refs=ontology_refs,
+                    ),
+                    Claim(
+                        id="cross-system-association",
+                        type="association",
+                        relationship_kind=relationship_kind,
+                        evidence_refs=[*cube_refs, *ontology_refs],
+                    ),
+                ]
+                if hypothesis_text is not None:
+                    validated_claims.append(
+                        Claim(
+                            id="hypothesis-1",
+                            type="hypothesis",
+                            statement=hypothesis_text,
+                            depends_on_claim_ids=["cross-system-association"],
+                            requires_confirmation=True,
+                        )
+                    )
+                if recommendation_text is not None:
+                    validated_claims.append(
+                        Claim(
+                            id="recommendation-1",
+                            type="recommendation",
+                            statement=recommendation_text,
+                            depends_on_claim_ids=[
+                                "hypothesis-1"
+                                if hypothesis_text is not None
+                                else "cross-system-association"
+                            ],
+                        )
+                    )
                 hybrid = compose_hybrid_evidence(
                     cube_evidence=cube_evidence,
-                    ontology_objects=[
-                        _OBJECT_ADAPTER.validate_python(item)
-                        for item in state.ontology_objects.values()
-                    ],
-                    ontology_links=[
-                        OntologyLink.model_validate(item) for item in state.ontology_links.values()
-                    ],
-                    ontology_events=[
-                        _EVENT_ADAPTER.validate_python(item)
-                        for item in state.ontology_events.values()
-                    ],
-                    dimension_bindings=[
-                        DimensionBinding.model_validate(item)
-                        for item in state.dimension_bindings.values()
-                    ],
+                    ontology_objects=ontology_objects,
+                    ontology_links=ontology_links,
+                    ontology_events=ontology_events,
+                    dimension_bindings=dimension_bindings,
                     claims=validated_claims,
                 )
                 state.hybrid_evidence = hybrid

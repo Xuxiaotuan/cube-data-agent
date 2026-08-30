@@ -250,7 +250,12 @@ class AgentScopeRuntime:
                 )
 
             yield RuntimeEvent("status", {"message": "Agent 正在处理问题"})
-            yield self._trace("agent", "started", "Agent 正在理解问题并选择能力")
+            yield self._trace(
+                "agent",
+                "started",
+                "Agent 正在理解问题并选择能力",
+                title="Agent 执行",
+            )
             previous_text: dict[str, str] = {}
             async for message in self._stream_messages(
                 agent,
@@ -288,16 +293,33 @@ class AgentScopeRuntime:
                     item["trace_id"],
                     item["status"],
                     summary,
+                    title=item["title"],
                     output={"capability": item["capability"]},
                 )
 
-            if capability_state.errors:
+            cube_result = capability_state.cube_result
+            recoverable_enrichment_errors = {
+                "ontology_search",
+                "ontology_context",
+                "ontology_events",
+                "hybrid_evidence",
+            }
+            ontology_source_errors = {
+                "ontology_search",
+                "ontology_context",
+                "ontology_events",
+            }.intersection(capability_state.errors)
+            degraded_due_to_enrichment_error = bool(
+                cube_result is not None
+                and ontology_source_errors
+                and set(capability_state.errors).issubset(recoverable_enrichment_errors)
+            )
+            if capability_state.errors and not degraded_due_to_enrichment_error:
                 error = next(reversed(capability_state.errors.values()))
                 active_step = None
                 yield RuntimeEvent("failed", self._public_error(error))
                 return
 
-            cube_result = capability_state.cube_result
             needs_clarification = bool(
                 cube_result is not None and cube_result.get("needs_clarification")
             )
@@ -306,7 +328,14 @@ class AgentScopeRuntime:
                 answer = str(cube_result.get("answer") or "请补充查询条件。")
                 yield RuntimeEvent("text_delta", {"text": answer})
             else:
-                if (
+                if degraded_due_to_enrichment_error:
+                    hybrid_degraded_to_cube = True
+                    answer = (
+                        "业务语义证据本轮未能完成验证；"
+                        "以下仅展示经过验证的 Cube 数据结果。"
+                    )
+                    yield RuntimeEvent("text_delta", {"text": answer})
+                elif (
                     cube_result is not None
                     and capability_state.used_ontology_capability()
                     and capability_state.hybrid_evidence is None
@@ -341,6 +370,7 @@ class AgentScopeRuntime:
                 "agent",
                 "completed",
                 "Agent 已生成最终回答",
+                title="Agent 执行",
                 output={"capabilities_used": capabilities_used},
             )
             active_step = None
@@ -360,7 +390,12 @@ class AgentScopeRuntime:
             yield RuntimeEvent("completed", completed)
         except Exception as exc:  # noqa: BLE001 - public runtime error boundary
             if active_step:
-                yield self._trace(active_step, "failed", "Agent 执行失败")
+                yield self._trace(
+                    active_step,
+                    "failed",
+                    "Agent 执行失败",
+                    title="Agent 执行" if active_step == "agent" else "能力执行",
+                )
             yield RuntimeEvent("failed", self._public_error(exc))
 
     @staticmethod
@@ -400,10 +435,12 @@ class AgentScopeRuntime:
         status: Literal["started", "completed", "failed"],
         summary: str,
         *,
+        title: str | None = None,
         output: dict[str, Any] | None = None,
     ) -> RuntimeEvent:
         step: dict[str, Any] = {
             "id": step_id,
+            "title": title or "执行步骤",
             "status": status,
             "summary": summary,
         }

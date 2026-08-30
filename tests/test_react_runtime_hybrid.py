@@ -316,36 +316,35 @@ def hybrid_tool_calls(*, finalize: bool = True) -> list[dict]:
             {
                 "name": "finalize_hybrid_analysis",
                 "input": {
-                    "claims": [
-                        {
-                            "id": "association-1",
-                            "type": "association",
-                            "relationship_kind": "temporal_dimension_association",
-                            "evidence_refs": [
-                                "cube:sales-july:row:0",
-                                "ontology:object:cn-south",
-                                "ontology:event:campaign-ended-early",
-                            ],
-                        },
-                        {
-                            "id": "hypothesis-1",
-                            "type": "hypothesis",
-                            "statement": "活动提前结束可能影响销售表现。",
-                            "evidence_refs": ["ontology:event:campaign-ended-early"],
-                            "depends_on_claim_ids": ["association-1"],
-                            "requires_confirmation": True,
-                        },
-                        {
-                            "id": "recommendation-1",
-                            "type": "recommendation",
-                            "statement": "复核活动提前结束情况。",
-                            "depends_on_claim_ids": ["hypothesis-1"],
-                        },
-                    ]
+                    "hypothesis": "活动提前结束可能影响销售表现。",
+                    "recommendation": "复核活动提前结束情况。",
                 },
             }
         )
     return calls
+
+
+def test_hybrid_tool_schema_hides_low_level_claim_and_evidence_reference_fields():
+    toolkit, _ = build_turn_toolkit(
+        question="华南销售变化和活动提前结束有关吗？",
+        principal=PRINCIPAL,
+        request_principal=principal_payload(),
+        cube_capability=RecordingCubeCapability(),
+        ontology_capability=RecordingOntologyCapability(),
+        action_service=None,
+        semantic_context=None,
+    )
+
+    schema = next(
+        item["function"]
+        for item in toolkit.get_json_schemas()
+        if item["function"]["name"] == "finalize_hybrid_analysis"
+    )
+    properties = schema["parameters"]["properties"]
+
+    assert set(properties) == {"hypothesis", "recommendation"}
+    assert "claims" not in properties
+    assert "evidence_refs" not in str(schema)
 
 
 @pytest.mark.asyncio
@@ -381,6 +380,13 @@ async def test_cube_ontology_and_hybrid_tool_outputs_use_untrusted_data_envelope
     )
     finalized = payloads["finalize_hybrid_analysis"][0]
     assert "claims" in finalized["untrusted_data"], finalized
+    assert [claim["id"] for claim in finalized["untrusted_data"]["claims"]] == [
+        "cube-fact",
+        "ontology-fact",
+        "cross-system-association",
+        "hypothesis-1",
+        "recommendation-1",
+    ]
     assert finalized["untrusted_data"]["claims"][-1]["type"] == "recommendation"
 
 
@@ -485,6 +491,14 @@ async def test_hybrid_turn_requires_validated_evidence_and_unique_trace_ids(tmp_
         if event.kind == "trace" and event.payload["step"]["id"].startswith("cap_")
     }
     assert emitted_trace_ids == set(trace_ids)
+    emitted_capability_traces = [
+        event.payload["step"]
+        for event in events
+        if event.kind == "trace" and event.payload["step"]["id"].startswith("cap_")
+    ]
+    assert [step["title"] for step in emitted_capability_traces] == [
+        item["title"] for item in ledger
+    ]
     assert ontology.principals == [PRINCIPAL] * 4
 
 
@@ -504,6 +518,8 @@ async def test_hybrid_turn_does_not_publish_model_authored_causal_reply(tmp_path
     assert events[-1].kind == "completed", events[-1].payload
     assert causal_reply not in str([event.payload for event in events])
     assert events[-1].payload["answer"] == (
+        "事实：已验证 Cube 数字证据。\n"
+        "事实：已验证 Ontology 业务证据。\n"
         "关联：Cube 数字与 Ontology 业务证据在时间和业务维度上重合；该关联不证明因果。\n"
         "待确认假设：活动提前结束可能影响销售表现。\n"
         "建议：复核活动提前结束情况。"
@@ -594,6 +610,43 @@ async def test_ontology_failure_is_sanitized_and_not_persisted(tmp_path):
     assert events[-1].kind == "failed"
     assert "secret-ontology-token" not in str([event.payload for event in events])
     assert store.load("thread-hybrid", PRINCIPAL).messages == []
+
+
+@pytest.mark.asyncio
+async def test_cube_success_degrades_when_ontology_enrichment_fails(tmp_path):
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    runtime = AgentScopeRuntime(
+        model=object(),
+        cube_capability=RecordingCubeCapability(),
+        ontology_capability=RecordingOntologyCapability(
+            failure=RuntimeError("secret-ontology-token")
+        ),
+        session_store=store,
+        agent_factory=scripted_factory(
+            [
+                {"name": "query_cube_data"},
+                {
+                    "name": "search_business_objects",
+                    "input": {"query": "华南", "object_types": ["region"]},
+                },
+            ],
+            "无法验证的业务语义结论",
+        ),
+    )
+
+    events = await collect(runtime, "查询华南销售额并说明业务语义")
+
+    assert events[-1].kind == "completed"
+    assert events[-1].payload["answer"] == (
+        "业务语义证据本轮未能完成验证；以下仅展示经过验证的 Cube 数据结果。"
+    )
+    assert events[-1].payload["capabilities_used"] == ["cube_query"]
+    assert "ontology_evidence" not in events[-1].payload
+    assert "hybrid_evidence" not in events[-1].payload
+    assert "secret-ontology-token" not in str([event.payload for event in events])
+    assert store.load("thread-hybrid", PRINCIPAL).messages[-1]["content"] == (
+        events[-1].payload["answer"]
+    )
 
 
 @pytest.mark.asyncio
@@ -798,19 +851,37 @@ async def test_failed_hybrid_refinalization_invalidates_prior_hybrid():
     failed = await call_tool_payload(
         toolkit,
         "finalize_hybrid_analysis",
-        {
-            "claims": [
-                {
-                    "type": "fact",
-                    "fact_kind": "cube_observation",
-                    "evidence_refs": ["cube:sales-july:row:0"],
-                }
-            ]
-        },
+        {"hypothesis": " "},
     )
 
     assert failed["untrusted_data"]["status"] == "failed"
     assert state.hybrid_evidence is None
+
+
+@pytest.mark.asyncio
+async def test_hybrid_finalization_normalizes_multiline_model_text():
+    toolkit, state = build_turn_toolkit(
+        question="华南销售变化和活动提前结束有关吗？",
+        principal=PRINCIPAL,
+        request_principal=principal_payload(),
+        cube_capability=RecordingCubeCapability(),
+        ontology_capability=RecordingOntologyCapability(),
+        action_service=None,
+        semantic_context=None,
+    )
+    for call in hybrid_tool_calls(finalize=False):
+        await call_tool_payload(toolkit, call["name"], call.get("input"))
+
+    finalized = await call_tool_payload(
+        toolkit,
+        "finalize_hybrid_analysis",
+        {"hypothesis": "活动提前结束\n可能影响销售表现。"},
+    )
+
+    assert finalized["untrusted_data"]["claims"][-1]["statement"] == (
+        "活动提前结束 可能影响销售表现。"
+    )
+    assert state.hybrid_evidence is not None
 
 
 @pytest.mark.asyncio
@@ -885,23 +956,12 @@ async def test_action_proposal_freezes_evidence_against_later_tool_calls():
 
 
 @pytest.mark.asyncio
-async def test_invalid_hybrid_claim_shape_has_distinct_tool_contract_error(tmp_path):
+async def test_blank_hybrid_hypothesis_has_distinct_tool_contract_error(tmp_path):
     calls = hybrid_tool_calls(finalize=False)
     calls.append(
         {
             "name": "finalize_hybrid_analysis",
-            "input": {
-                "claims": [
-                    {
-                        "type": "association",
-                        "relationship_kind": "temporal_dimension_association",
-                        "evidence_refs": [
-                            "cube:sales-july:row:0",
-                            "ontology:object:cn-south",
-                        ],
-                    }
-                ]
-            },
+            "input": {"hypothesis": " "},
         }
     )
     runtime = AgentScopeRuntime(

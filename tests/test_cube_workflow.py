@@ -334,6 +334,47 @@ async def test_workflow_uses_explicit_semantic_context_without_a_checkpoint():
 
 
 @pytest.mark.asyncio
+async def test_self_contained_query_does_not_inherit_previous_filters():
+    planner_contexts = []
+
+    def planner(question, context):
+        planner_contexts.append(dict(context))
+        return AnalysisPlan(
+            intent="breakdown",
+            metric_concept="销售额",
+            dimension_concepts=["区域"],
+            date_range=(date(2026, 7, 1), date(2026, 7, 31)),
+        )
+
+    workflow = build_cube_data_workflow(
+        llm=object(),
+        cube_client=BreakdownCubeClient(),
+        catalog=sales_catalog(),
+        planner=planner,
+    )
+    result = await workflow(
+        {
+            "question": "查询 2026 年 7 月销售额，按区域拆分",
+            "semantic_context": {
+                "view": "sales",
+                "date_range": ["2026-06-01", "2026-06-30"],
+                "filters": [
+                    {
+                        "field": "sales.region",
+                        "operator": "equals",
+                        "values": ["华南"],
+                    }
+                ],
+            },
+        }
+    )
+
+    assert planner_contexts == [{}]
+    assert result["cube_query"]["filters"] == []
+    assert result["evidence_pack"].row_count == 4
+
+
+@pytest.mark.asyncio
 async def test_workflow_does_not_guess_unknown_follow_up_member_values():
     plan = AnalysisPlan(
         intent="metric_lookup",

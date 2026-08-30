@@ -141,19 +141,7 @@ async def _collect_hybrid_state(
     await _call_tool(
         toolkit,
         "finalize_hybrid_analysis",
-        {
-            "claims": [
-                {
-                    "id": "governed-dimension-association",
-                    "type": "association",
-                    "relationship_kind": "dimension_association",
-                    "evidence_refs": [
-                        "cube:governed-correction-sales:row:0",
-                        f"ontology:object:{quote(object_id, safe='')}",
-                    ],
-                }
-            ]
-        },
+        {},
     )
     assert state.hybrid_evidence is not None
     return state
@@ -513,6 +501,12 @@ async def test_governed_correction_changes_published_hybrid_source_without_chang
         assert after_hybrid.ontology_objects[0].name == after_name
         assert after_hybrid.claims[0].evidence_refs == (
             "cube:governed-correction-sales:row:0",
+        )
+        assert after_hybrid.claims[1].evidence_refs == (
+            f"ontology:object:{encoded_object_id}",
+        )
+        assert after_hybrid.claims[2].evidence_refs == (
+            "cube:governed-correction-sales:row:0",
             f"ontology:object:{encoded_object_id}",
         )
 
@@ -528,7 +522,8 @@ async def test_governed_correction_changes_published_hybrid_source_without_chang
             f"run-governed-correction:ontology:object:{encoded_object_id}"
         )
         assert object_source.rows[0]["name"] == after_name
-        assert object_source.id in answer_card.claims[0].source_refs
+        ontology_fact = next(item for item in answer_card.claims if item.id == "ontology-fact")
+        assert object_source.id in ontology_fact.source_refs
 
         assert _canonical_bytes(after_hybrid.cube_evidence.query_summary) == _canonical_bytes(
             before_hybrid.cube_evidence.query_summary

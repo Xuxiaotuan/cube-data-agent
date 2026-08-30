@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Any
@@ -166,10 +167,11 @@ class CubeDataWorkflow:
         }
 
     async def _understand_question(self, state: AgentState) -> AgentState:
+        planner_context = self._planner_context(state)
         if self.planner:
             plan = self.planner(
                 state["question"],
-                state.get("semantic_context", {}),
+                planner_context,
             )
         else:
             messages = [
@@ -185,12 +187,35 @@ class CubeDataWorkflow:
                     "human",
                     (
                         f"当前问题：{state['question']}\n"
-                        f"已确认上下文：{state.get('semantic_frame') or state.get('semantic_context', {})}"
+                        f"已确认上下文：{planner_context}"
                     ),
                 ),
             ]
             plan = await self.llm.ainvoke_structured(AnalysisPlan, messages)
         return {"analysis_plan": plan}
+
+    def _planner_context(self, state: AgentState) -> dict[str, Any]:
+        context = dict(state.get("semantic_context", {}))
+        question = state["question"].casefold()
+        has_explicit_time = bool(
+            re.search(r"\d{4}\s*年\s*\d{1,2}\s*月", question)
+            or re.search(r"最近\s*\d+\s*个?月", question)
+            or re.search(r"近\s*\d+\s*天", question)
+            or any(
+                token in question
+                for token in ("上个月", "本月", "本季度", "今年以来")
+            )
+        )
+        aliases = {
+            alias
+            for (view, _kind), members in self.catalog.semantic_index.member_aliases.items()
+            if view in self.allowed_views
+            for alias in members
+            if len(alias) >= 2
+        }
+        if has_explicit_time and any(alias in question for alias in aliases):
+            return {}
+        return context
 
     @staticmethod
     def _apply_turn_operation(state: AgentState) -> AgentState:

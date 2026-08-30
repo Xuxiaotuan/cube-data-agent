@@ -143,23 +143,40 @@ def _validate_bindings(
                 start_date,
                 end_date,
             )
-            if not cube_queries:
-                raise ValueError(
-                    f"binding {binding.binding_id} requires a positive equals Cube filter"
-                )
-            for query in cube_queries:
-                filters = _query_filters(query).get(member_id, ())
-                if not filters or any(
-                    operator != "equals" or not values for operator, values in filters
-                ):
-                    raise ValueError(
-                        f"binding {binding.binding_id} requires a positive equals Cube filter"
-                    )
-                accepted_values = {value for _, values in filters for value in values}
-                if binding.cube_filter_value not in accepted_values:
-                    raise ValueError(
-                        f"binding {binding.binding_id} does not match Cube filter value"
-                    )
+            query_filters = [
+                _query_filters(query).get(member_id, ()) for query in cube_queries
+            ]
+            if any(query_filters):
+                for filters in query_filters:
+                    if not filters or any(
+                        operator != "equals" or not values for operator, values in filters
+                    ):
+                        raise ValueError(
+                            f"binding {binding.binding_id} requires a positive equals Cube filter"
+                        )
+                    accepted_values = {value for _, values in filters for value in values}
+                    if binding.cube_filter_value not in accepted_values:
+                        raise ValueError(
+                            f"binding {binding.binding_id} does not match Cube filter value"
+                        )
+                continue
+            if _result_rows_match_binding(pack, member_id, binding.cube_filter_value):
+                continue
+            raise ValueError(
+                f"binding {binding.binding_id} requires a positive equals Cube filter or result row"
+            )
+
+
+def _result_rows_match_binding(
+    pack: HybridEvidencePack,
+    member_id: str,
+    filter_value: str,
+) -> bool:
+    return any(
+        member_id in result.columns
+        and any(str(row.get(member_id)) == filter_value for row in result.rows)
+        for result in pack.cube_evidence.result_sets
+    )
 
 
 def _canonical_cube_queries(query_summary: dict[str, Any]) -> tuple[dict[str, Any], ...]:

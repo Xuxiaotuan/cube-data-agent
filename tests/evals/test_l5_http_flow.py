@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -37,6 +36,8 @@ MODEL_AUTHORED_FINAL = (
     "华南销售变化与夏季促销提前结束在时间和区域上重合；这只是关联，建议人工复核活动执行情况。"
 )
 EXPECTED_HYBRID_ANSWER = (
+    "事实：已验证 Cube 数字证据。\n"
+    "事实：已验证 Ontology 业务证据。\n"
     "关联：Cube 数字与 Ontology 业务证据在时间和业务维度上重合；该关联不证明因果。\n"
     "待确认假设：活动提前结束可能影响了销售表现。\n"
     "建议：复核华南活动提前结束情况。"
@@ -46,12 +47,11 @@ EXPECTED_HYBRID_ANSWER = (
 class ScriptedL5Agent(AgentBase):
     """Make tool selection deterministic while every business capability stays real."""
 
-    def __init__(self, toolkit, memory, *, idempotency_key: str, claims=None):
+    def __init__(self, toolkit, memory, *, idempotency_key: str):
         super().__init__()
         self.toolkit = toolkit
         self.memory = memory
         self.idempotency_key = idempotency_key
-        self.claims = claims or SCENARIO["claims"]
 
     async def observe(self, msg):
         return None
@@ -80,7 +80,13 @@ class ScriptedL5Agent(AgentBase):
                     "end_date": "2026-07-31",
                 },
             ),
-            ("finalize_hybrid_analysis", {"claims": self.claims}),
+            (
+                "finalize_hybrid_analysis",
+                {
+                    "hypothesis": "活动提前结束可能影响了销售表现。",
+                    "recommendation": "复核华南活动提前结束情况。",
+                },
+            ),
             (
                 "propose_campaign_review",
                 {
@@ -336,8 +342,14 @@ async def test_l5_http_flow_uses_real_local_ontology_and_requires_signed_confirm
         assert operation_id.startswith("local-review:")
 
         claims = {item["id"]: item for item in completed["answer_card"]["claims"]}
-        assert set(claims) == {"association-1", "hypothesis-1", "recommendation-1"}
-        association_sources = claims["association-1"]["source_refs"]
+        assert set(claims) == {
+            "cube-fact",
+            "ontology-fact",
+            "cross-system-association",
+            "hypothesis-1",
+            "recommendation-1",
+        }
+        association_sources = claims["cross-system-association"]["source_refs"]
         assert any("sales-july:row:0" in item for item in association_sources)
         assert any("ontology:object:region%3Acn-south" in item for item in association_sources)
         assert any(
@@ -392,8 +404,6 @@ async def test_real_cube_and_postgres_hybrid_flow_reaches_asgi_completed(
     monkeypatch.setattr("app.api.get_settings", lambda: settings)
     monkeypatch.setattr("app.auth.get_settings", lambda: settings)
     monkeypatch.setattr("app.api.build_chat_model", lambda _settings: deterministic_model)
-    real_cube_claims = deepcopy(SCENARIO["claims"])
-    real_cube_claims[0]["evidence_refs"][0] = "cube:main:row:0"
     audit = AuditStore(tmp_path / "audit.sqlite")
     monkeypatch.setattr("app.api.AuditStore", lambda _path: audit)
 
@@ -414,7 +424,6 @@ async def test_real_cube_and_postgres_hybrid_flow_reaches_asgi_completed(
                     toolkit,
                     memory,
                     idempotency_key=idempotency_key,
-                    claims=real_cube_claims,
                 ),
             )
 
@@ -456,6 +465,7 @@ async def test_real_cube_and_postgres_hybrid_flow_reaches_asgi_completed(
             assert cube_rows == [{"sales.region": "华南", "sales.net_revenue": "151528.00"}]
             assert proposal["campaign_id"] == "campaign:summer-2026"
             assert {claim["type"] for claim in completed["answer_card"]["claims"]} == {
+                "fact",
                 "association",
                 "hypothesis",
                 "recommendation",

@@ -52,12 +52,17 @@ const chatRequests = [];
 const forbiddenStorage = new Proxy({}, {
   get() { throw new Error("Bearer integration must not access browser storage"); },
 });
+const sessionValues = new Map();
+const sessionStorage = {
+  getItem: (key) => sessionValues.get(key) || null,
+  setItem: (key, value) => sessionValues.set(key, value),
+};
 const context = {
   console,
   TextDecoder,
   crypto: { randomUUID: () => "thread-id" },
   localStorage: forbiddenStorage,
-  sessionStorage: forbiddenStorage,
+  sessionStorage,
   document: {
     querySelector: elementFor,
     createElement: (tagName) => new FakeElement(tagName),
@@ -89,6 +94,7 @@ const context = {
 context.globalThis = context;
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(new URL("../app/static/app.js", import.meta.url), "utf8"), context);
+assert.deepEqual([...sessionValues], [["cube-data-agent.thread-id", "web-thread-id"]], "only the non-secret conversation id is kept for same-tab refreshes");
 
 const proposal = {
   action_id: "action/1",

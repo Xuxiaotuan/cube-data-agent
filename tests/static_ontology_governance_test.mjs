@@ -3,6 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const networkFetch = globalThis.fetch;
+let focusedElement = null;
 
 class FakeClassList {
   constructor() { this.values = new Set(); }
@@ -41,7 +42,7 @@ class FakeElement {
   setAttribute(name, value) { this.attributes[name] = String(value); if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value); }
   getAttribute(name) { return this.attributes[name] ?? null; }
   scrollIntoView() {}
-  focus() {}
+  focus() { focusedElement = this; }
 
   matches(selector) {
     if (selector.startsWith("#")) return this.attributes.id === selector.slice(1);
@@ -79,14 +80,40 @@ const root = (selector) => {
 };
 const requests = [];
 let staleResponse = false;
+const topologyCatalog = {
+  object: [
+    { kind: "object", target_id: "campaign:summer-2026", version: 2, payload: { object_id: "campaign:summer-2026", object_type: "campaign", name: "夏季活动", valid_from: "2026-06-01", valid_to: null } },
+    { kind: "object", target_id: "region:cn-south", version: 4, payload: { object_id: "region:cn-south", object_type: "region", name: "华南", valid_from: "2020-01-01", valid_to: null } },
+  ],
+  link: [
+    { kind: "link", target_id: "link:summer-south", version: 5, payload: { link_id: "link:summer-south", link_type: "campaign_active_in_region", source_object_id: "campaign:summer-2026", target_object_id: "region:cn-south", valid_from: "2026-06-01", valid_to: null } },
+  ],
+  event: [
+    { kind: "event", target_id: "event:summer-ended", version: 6, payload: { event_id: "event:summer-ended", event_type: "campaign_ended_early", campaign_id: "campaign:summer-2026", occurred_at: "2026-07-20", planned_end_on: "2026-07-31", actual_end_on: "2026-07-20", valid_from: "2026-07-20", valid_to: null } },
+  ],
+  binding: [
+    { kind: "binding", target_id: "binding:cn-south", version: 7, payload: { binding_id: "binding:cn-south", object_id: "region:cn-south", object_type: "region", cube_member_id: "sales.region", cube_filter_value: "华南", valid_from: "2020-01-01", valid_to: null } },
+  ],
+  metric_reference: [
+    { kind: "metric_reference", target_id: "metric:net-revenue", version: 8, payload: { metric_id: "sales.net_revenue", cube_member_id: "sales.net_revenue", display_name: "净销售额", owner: "财务", certification_status: "certified", valid_from: "2020-01-01", valid_to: null } },
+  ],
+};
 const forbiddenStorage = new Proxy({}, { get() { throw new Error("governance must not access browser storage"); } });
+const sessionValues = new Map();
+const sessionStorage = {
+  getItem: (key) => sessionValues.get(key) || null,
+  setItem: (key, value) => sessionValues.set(key, value),
+};
 const context = {
   console,
   TextDecoder,
   crypto: { randomUUID: () => "thread-id" },
   localStorage: forbiddenStorage,
-  sessionStorage: forbiddenStorage,
+  sessionStorage,
   document: {
+    listeners: {},
+    get activeElement() { return focusedElement; },
+    addEventListener(name, listener) { this.listeners[name] = listener; },
     querySelector: root,
     createElement: (tagName) => new FakeElement(tagName),
     createElementNS: (_namespace, tagName) => new FakeElement(tagName),
@@ -95,7 +122,10 @@ const context = {
     if (url === "/config") return { json: async () => ({ development_identity_enabled: true }) };
     requests.push({ url, options });
     if (staleResponse) return { ok: false, status: 409, json: async () => ({ detail: "stale" }) };
-    if (url === "/ontology/catalog?kind=object") return { ok: true, json: async () => ([]) };
+    if (url.startsWith("/ontology/catalog?kind=")) {
+      const kind = new URL(url, "http://local").searchParams.get("kind");
+      return { ok: true, json: async () => topologyCatalog[kind] || [] };
+    }
     if (url === "/ontology/change-requests") return { ok: true, json: async () => ({ change_id: "change-1", version: 2, status: "draft" }) };
     if (url === "/ontology/change-requests/change-1" && !options?.method) return { ok: true, json: async () => ({
       change_id: "change-1",
@@ -156,9 +186,313 @@ assert.equal(view.textContent.includes("must not render"), false, "unsupported s
 assert.equal(requests.length, 0, "rendering a source must not dispatch a write request");
 assert.equal(view.querySelector("[data-action='correct']"), null, "controls stay hidden without a governance signal");
 
+const topology = context.buildOntologyTopology(topologyCatalog);
+assert.deepEqual(
+  Array.from(topology.nodes, (node) => `${node.kind}:${node.id}`).sort(),
+  [
+    "cube_member:sales.region",
+    "event:event:summer-ended",
+    "metric_reference:metric:net-revenue",
+    "object:campaign:summer-2026",
+    "object:region:cn-south",
+  ],
+  "topology exposes governed objects, events and Cube semantic members without inventing business nodes",
+);
+assert.deepEqual(
+  Array.from(topology.edges, (edge) => `${edge.kind}:${edge.source}->${edge.target}`).sort(),
+  [
+    "binding:region:cn-south->cube:sales.region",
+    "event:campaign:summer-2026->event:event:summer-ended",
+    "link:campaign:summer-2026->region:cn-south",
+  ],
+  "topology derives only relationships declared by governed sources",
+);
+assert.equal(topology.nodes.find((node) => node.id === "campaign:summer-2026").label, "夏季活动");
+assert.equal(topology.nodes.find((node) => node.id === "campaign:summer-2026").english, "Campaign");
+assert.equal(topology.nodes.find((node) => node.id === "event:summer-ended").label, "活动提前结束");
+assert.equal(topology.nodes.find((node) => node.id === "sales.region").label, "销售区域维度");
+
+const topologyViews = context.buildOntologyViews(topology);
+assert.equal(topologyViews[0].id, "all");
+assert.equal(topologyViews.length, 3, "one ontology is exposed through an overview and two connected semantic views");
+assert.deepEqual(
+  Array.from(topologyViews.slice(1), (item) => item.nodeKeys.length).sort((a, b) => a - b),
+  [1, 4],
+  "semantic views are derived from connected evidence instead of hard-coded business domains",
+);
+assert.deepEqual(
+  Array.from(topologyViews.slice(1), (item) => item.label).sort(),
+  ["净销售额 / Net revenue", "夏季活动 / Campaign"].sort(),
+  "every generated semantic view has matching business and English labels",
+);
+
+const focusedTopology = context.projectOntologyTopology(topology, {
+  viewId: "all", views: topologyViews, focusKey: "region:cn-south", depth: 1, maxNodes: 30,
+});
+assert.deepEqual(
+  Array.from(focusedTopology.nodes, (node) => node.key).sort(),
+  ["campaign:summer-2026", "cube:sales.region", "region:cn-south"],
+  "focus mode keeps the selected object and its immediate governed neighbours",
+);
+assert.equal(focusedTopology.edges.length, 2);
+
+const searchedTopology = context.projectOntologyTopology(topology, {
+  viewId: "all", views: topologyViews, query: "销售额", maxNodes: 30,
+});
+assert.deepEqual(Array.from(searchedTopology.nodes, (node) => node.technical), ["sales.net_revenue"]);
+
+const crowdedTopology = {
+  nodes: Array.from({ length: 45 }, (_, index) => ({
+    key: `object-${index}`, id: `object-${index}`, kind: "object", label: `对象 ${index}`,
+    english: "Business object", technical: "region", source: null,
+  })),
+  edges: [],
+};
+const crowdedProjection = context.projectOntologyTopology(crowdedTopology, { maxNodes: 30 });
+assert.equal(crowdedProjection.nodes.length, 30);
+assert.equal(crowdedProjection.totalNodes, 45);
+assert.equal(crowdedProjection.truncated, true, "large graphs stay bounded and direct the user to search or focus");
+
+const crowdedLayout = context.topologyNodeLayout(crowdedProjection.nodes, crowdedProjection.edges);
+assert.ok(crowdedLayout.height > 660, "dense columns grow the canvas instead of collapsing node spacing");
+const objectYPositions = crowdedProjection.nodes.map((node) => crowdedLayout.positions.get(node.key).y);
+assert.ok(objectYPositions.every((value, index) => index === 0 || value - objectYPositions[index - 1] >= 100));
+
+const renderedTopology = context.renderOntologyTopology(topology);
+assert.equal(renderedTopology.querySelectorAll(".ontology-node").length, 5);
+assert.equal(renderedTopology.querySelectorAll(".ontology-edge-hit").length, 3);
+assert.equal(renderedTopology.querySelectorAll(".ontology-layer").length, 3, "topology has explicit business, event and Cube layers");
+assert.match(
+  renderedTopology.querySelector(".ontology-edge-line").getAttribute("d"),
+  /H .* V .* H/,
+  "relations use orthogonal routing instead of overlapping cubic curves",
+);
+
+const contextualView = context.renderSemanticSource({
+  ...source,
+  context: {
+    objects: [{ kind: "object", target_id: "campaign:summer-2026", payload: { object_id: "campaign:summer-2026", object_type: "campaign", name: "夏季活动" } }],
+    links: [{ kind: "link", target_id: "link:summer-south", payload: { link_id: "link:summer-south", link_type: "campaign_active_in_region" } }],
+    events: [{ kind: "event", target_id: "event:summer-ended", payload: { event_id: "event:summer-ended", event_type: "campaign_ended_early" } }],
+    bindings: [{ kind: "binding", target_id: "binding:cn-south", payload: { binding_id: "binding:cn-south", cube_member_id: "sales.region", cube_filter_value: "华南" } }],
+  },
+});
+const contextPanel = contextualView.querySelector(".semantic-context");
+assert.equal(contextPanel.hidden, true);
+await contextualView.querySelector("[data-action='semantic-detail']").listeners.click();
+assert.equal(contextPanel.hidden, false, "detail action visibly opens related semantic context");
+assert.match(contextPanel.textContent, /夏季活动/);
+assert.match(contextPanel.textContent, /sales.region/);
+
+requests.length = 0;
+await context.loadOntologyTopology();
+assert.deepEqual(
+  requests.filter((request) => request.url.startsWith("/ontology/catalog?kind=")).map((request) => request.url).sort(),
+  ["binding", "event", "link", "metric_reference", "object"].map((kind) => `/ontology/catalog?kind=${kind}`).sort(),
+  "one refresh loads every governed semantic kind needed by the graph",
+);
+assert.equal(root("#ontology-topology").querySelectorAll(".ontology-node").length, 5);
+assert.equal(root("#ontology-view-select").children.length, 3, "the workspace exposes every derived semantic view");
+const standaloneView = topologyViews.find((item) => item.nodeKeys.length === 1);
+root("#ontology-view-select").value = standaloneView.id;
+root("#ontology-view-select").listeners.change();
+assert.equal(root("#ontology-topology").querySelectorAll(".ontology-node").length, 1, "switching views renders only that semantic projection");
+root("#ontology-view-select").value = "all";
+root("#ontology-view-select").listeners.change();
+root("#ontology-search").value = "销售额";
+root("#ontology-search").listeners.input();
+assert.equal(root("#ontology-topology").querySelectorAll(".ontology-node").length, 1, "search narrows the active semantic view");
+root("#ontology-clear-focus").listeners.click();
+assert.equal(root("#ontology-topology").querySelectorAll(".ontology-node").length, 5, "reset restores the selected semantic view");
+const regionNode = root("#ontology-topology").querySelector("[data-target-id='region:cn-south']");
+regionNode.listeners.click();
+assert.equal(root("#ontology-topology").querySelectorAll(".ontology-node").length, 4, "selecting a node shows its two-hop context instead of the whole graph");
+assert.equal(root("#ontology-clear-focus").hidden, false);
+
+const orderedAnswer = context.buildCard({
+  text: "华南销售额下降。",
+  metrics: [],
+  visualizations: [],
+  tables: [],
+  evidence: [],
+  claims: [],
+  trace: [{ id: "route", title: "选择能力", summary: "已完成", input: {}, output: {} }],
+});
+assert.equal(orderedAnswer.querySelector(".result").children[0].className, "analysis-card", "the conclusion appears before the folded execution trace");
+assert.equal(orderedAnswer.querySelector(".result").children[1].className, "trace-card");
+
+const hybridClaims = [
+  { id: "fact", type: "fact", display_text: "事实：已验证 Cube 数字证据。", source_refs: ["cube-query"] },
+  { id: "association", type: "association", display_text: "关联：Cube 数字与 Ontology 业务证据匹配；该关联不证明因果。", source_refs: ["cube-query"] },
+];
+const hybridConclusion = context.renderConclusionMarkdown([
+  "事实：已验证 Cube 数字证据。",
+  "关联：Cube 数字与 Ontology 业务证据匹配；该关联不证明因果。",
+  "销售额合计 576,508.00；华南最高。",
+].join("\n"), hybridClaims);
+assert.deepEqual(
+  hybridConclusion.children.map((item) => item.innerHTML),
+  ["销售额合计 576,508.00；华南最高。"],
+  "claim cards own fact and association text instead of duplicating it in the conclusion",
+);
+
+const cubeEvidence = {
+  id: "run-1:cube:current:row:0",
+  canonical_id: "cube:current:row:0",
+  kind: "cube_row",
+  purpose: "baseline · 第 1 行",
+  query: {
+    measures: ["sales.net_revenue"],
+    filters: [{ member: "sales.region", operator: "equals", values: ["华南"] }],
+    timeDimensions: [{ dimension: "sales.order_date", dateRange: ["2026-07-01", "2026-07-31"] }],
+  },
+  rows: [{ "sales.net_revenue": "151528.00", "sales.order_count": "248" }],
+  row_count: 1,
+  semantic_context: { definition: "支付金额扣除退款金额", caveats: ["退款按支付日期冲减"] },
+};
+const previousEvidence = {
+  ...cubeEvidence,
+  id: "run-1:cube:previous:row:0",
+  canonical_id: "cube:previous:row:0",
+  rows: [{ "sales.net_revenue": "145000.00" }],
+};
+const sourceCard = context.buildCard({
+  text: "",
+  metrics: [],
+  visualizations: [],
+  tables: [],
+  trace: [],
+  evidence: [cubeEvidence, previousEvidence, source],
+  claims: [{
+    id: "many-sources",
+    type: "association",
+    display_text: "关联：已验证联合证据。",
+    source_refs: [cubeEvidence.id, cubeEvidence.id, previousEvidence.id, source.id],
+  }],
+});
+const groupedSources = sourceCard.querySelector(".claim-sources");
+assert.equal(groupedSources.querySelectorAll("button").length, 3, "duplicate source references render once");
+assert.deepEqual(
+  groupedSources.querySelectorAll("button").map((button) => button.textContent),
+  ["当前期汇总 · 华南", "上期对比 · 华南", "业务对象 · 华南"],
+  "source links explain what each source proves instead of using source numbers",
+);
+assert.deepEqual(
+  groupedSources.querySelectorAll(".source-group-label").map((label) => label.textContent),
+  ["数字依据", "业务对象"],
+  "source links are grouped by evidence meaning",
+);
+
+const cubeSourceView = context.renderEvidenceSource(cubeEvidence);
+assert.match(cubeSourceView.textContent, /华南销售额为 151,528.00 元/);
+assert.match(cubeSourceView.textContent, /支付金额扣除退款金额/);
+assert.match(cubeSourceView.textContent, /2026-07-01 至 2026-07-31/);
+const technicalSource = cubeSourceView.querySelector(".source-technical");
+assert.equal(technicalSource.open, false, "raw Query and Response stay collapsed by default");
+assert.match(technicalSource.querySelector("pre").textContent, /"sales.net_revenue"/);
+assert.equal(context.sourceLabel({
+  ...cubeEvidence,
+  canonical_id: "cube:breakdown:row:0",
+  purpose: "breakdown · 第 1 行",
+  query: { ...cubeEvidence.query, dimensions: ["sales.region"] },
+  rows: [{ "sales.region": "华南", "sales.net_revenue": "151528.00" }],
+}), "按销售区域拆分 · 华南", "technical query names do not leak into source labels");
+
+assert.equal(typeof context.semanticMemberLabel, "function", "semantic members need business-facing labels");
+assert.equal(context.semanticMemberLabel("sales.net_revenue"), "销售额（元）");
+assert.equal(context.semanticMemberLabel("sales.product_category"), "商品品类");
+assert.equal(context.semanticMemberLabel("object_id"), "业务对象 ID");
+assert.equal(context.datasetTitle({ title: "breakdown", dimension: "sales.region" }), "按销售区域拆分");
+assert.equal(
+  context.datasetTitle({ title: "breakdown", data: [{ "sales.region": "华南", "sales.net_revenue": "151528.00" }] }),
+  "按销售区域拆分",
+  "one-row table results still receive a business title",
+);
+assert.equal(context.datasetTitle({ title: "metric_lookup", data: [] }), "指标查询结果");
+assert.equal(context.datasetTitle({ title: "业务对象", data: [{ name: "华南" }] }), "业务对象 · 华南");
+assert.equal(context.formatDataValue("sales.average_order_value", "611.0000000000000000"), "611.00");
+assert.equal(context.formatDataValue("object_type", "region"), "销售区域");
+assert.equal(context.formatDataValue("sales.order_date.month", "2026-07-01T00:00:00.000"), "2026-07");
+assert.equal(context.formatDataValue("sales.order_date", "2026-07-01T00:00:00.000"), "2026-07-01");
+
+const oneRowCard = {
+  metrics: [{ label: "sales.net_revenue", value: "151528.00", source_ref: "cube-key" }],
+  tables: [
+    {
+      title: "breakdown",
+      data: [{ "sales.region": "华南", "sales.net_revenue": "151528.00" }],
+      source_refs: ["cube-query"], row_source_refs: ["cube-row"],
+    },
+    {
+      title: "Cube 维度绑定",
+      data: [{ object_id: "region:cn-south", object_type: "region", cube_member_id: "sales.region", cube_filter_value: "华南" }],
+      source_refs: ["ontology-binding"], row_source_refs: ["ontology-binding"],
+    },
+  ],
+};
+assert.equal(context.dataSummary(oneRowCard), "华南销售额为 151,528.00 元。");
+assert.equal(context.dataSummary({
+  metrics: [],
+  tables: [{
+    data: [
+      { "sales.region": "华东", "sales.net_revenue": "146744.00" },
+      { "sales.region": "华南", "sales.net_revenue": "151528.00" },
+    ],
+  }],
+}), "");
+assert.equal(
+  context.semanticBindingSummary(oneRowCard),
+  "业务语义：华南对象（region:cn-south）映射到 Cube 维度“销售区域”，筛选值为“华南”。",
+);
+
+const metricPresentation = context.metricDisplay(oneRowCard.metrics[0]);
+assert.equal(metricPresentation.label, "销售额（元）");
+assert.equal(metricPresentation.value, "151,528.00");
+
+const whySpec = {
+  title: "breakdown",
+  dimension: "sales.product_category",
+  measure: "sales.net_revenue",
+  data: [
+    { "sales.product_category": "家居", "sales.net_revenue": "73512.00" },
+    { "sales.product_category": "服饰", "sales.net_revenue": "78016.00" },
+  ],
+};
+assert.equal(typeof context.breakdownEquation, "function", "why questions need a deterministic composition explanation");
+assert.equal(
+  context.breakdownEquation("华南为什么是这个数字？", whySpec),
+  "构成：家居 73,512.00 + 服饰 78,016.00 = 151,528.00。",
+);
+assert.match(
+  context.answerContextText({ date_range: ["2026-07-01", "2026-07-31"], metric_concept: "销售额" }),
+  /2026-07-01 至 2026-07-31/,
+);
+assert.equal(
+  context.answerContextText({ date_range: ["2026-07-01", "2026-07-31"], metric_concept: "sales.net_revenue" }),
+  "时间范围：2026-07-01 至 2026-07-31 · 指标：销售额（元）",
+);
+
+const threadStorageValues = new Map();
+const threadStorage = {
+  getItem: (key) => threadStorageValues.get(key) || null,
+  setItem: (key, value) => threadStorageValues.set(key, value),
+};
+assert.equal(typeof context.resolveThreadId, "function", "conversation identity must survive a same-tab refresh");
+assert.equal(context.resolveThreadId(threadStorage), "web-thread-id");
+assert.equal(context.resolveThreadId(threadStorage), "web-thread-id", "a page refresh reuses the current tab's conversation context");
+assert.deepEqual([...threadStorageValues], [["cube-data-agent.thread-id", "web-thread-id"]]);
+
+const orderedList = context.renderMarkdown("1. 识别问题\n2. 查询证据\n3. 形成结论");
+assert.equal(orderedList.children.length, 1);
+assert.equal(orderedList.children[0].tagName, "OL", "ordered Markdown stays an ordered list");
+assert.deepEqual(
+  orderedList.children[0].children.map((item) => item.innerHTML),
+  ["识别问题", "查询证据", "形成结论"],
+);
+
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(root("#development-identity-field").hidden, false, "local identity selector is shown only when the backend enables it");
-await context.loadOntologyCatalog("object");
+await context.loadOntologyTopology();
 assert.equal(requests.at(-1).options.headers["X-Subject"], "local-ontology-editor");
 assert.equal(requests.at(-1).options.headers["X-Tenant"], "tenant-a");
 assert.equal(requests.at(-1).options.headers["X-Scopes"], "ontology:read,ontology:edit");
@@ -166,14 +500,14 @@ const staleIdentityDetail = new FakeElement("p");
 staleIdentityDetail.textContent = "旧身份表单";
 root("#semantic-detail").replaceChildren(staleIdentityDetail);
 root("#development-identity").value = "reviewer";
-root("#development-identity").listeners.change();
-assert.equal(root("#semantic-detail").textContent, "身份已切换，请重新加载业务语义或待审请求。");
-await context.loadOntologyCatalog("object");
+const requestsBeforeIdentityChange = requests.length;
+await root("#development-identity").listeners.change();
+assert.ok(requests.length > requestsBeforeIdentityChange, "identity switch refreshes the governed topology automatically");
 assert.equal(requests.at(-1).options.headers["X-Subject"], "local-ontology-reviewer");
 assert.equal(requests.at(-1).options.headers["X-Scopes"], "ontology:read,ontology:approve");
 root("#development-identity").value = "editor";
 root("#development-identity").listeners.change();
-assert.equal(context.renderSemanticSource(source).querySelector("[data-action='correct']").textContent, "提出修正");
+assert.equal(context.renderSemanticSource(source).querySelector("[data-action='correct']").textContent, "提出修正 / Propose");
 
 const answerCard = context.buildCard({
   text: "",
@@ -202,6 +536,41 @@ assert.equal(openedSource.querySelector("[data-field='name']").textContent, "华
 assert.equal(openedSource.querySelector("[data-field='valid_from']").textContent, "2020-01-01");
 assert.equal(openedSource.querySelector("[data-field='unsupported_field']"), null);
 
+const drawerOpener = new FakeElement("button");
+drawerOpener.focus();
+await context.openSource("plain-source");
+assert.equal(focusedElement, root("#close-drawer"), "drawer moves focus to its close control");
+context.document.listeners.keydown({ key: "Escape" });
+assert.equal(root("#source-drawer").classList.contains("open"), false, "Escape closes the source drawer");
+assert.equal(focusedElement, drawerOpener, "closing the drawer restores the prior focus");
+
+const originalAddMessage = context.addMessage;
+const originalBuildCard = context.buildCard;
+const originalFailureFetch = context.fetch;
+const failureMessages = [];
+const failureCards = [];
+context.addMessage = (text, kind) => { failureMessages.push({ text, kind }); return new FakeElement("div"); };
+context.buildCard = (card) => { failureCards.push(structuredClone(card)); return new FakeElement("article"); };
+const failedEvent = new TextEncoder().encode('event: failed\ndata: {"code":"INVALID_REQUEST","message":"请求无法处理"}\n\n');
+let failedEventSent = false;
+context.fetch = async () => ({
+  ok: true,
+  body: { getReader: () => ({ read: async () => {
+    if (failedEventSent) return { done: true };
+    failedEventSent = true;
+    return { done: false, value: failedEvent };
+  } }) },
+});
+const composerButton = new FakeElement("button");
+root("#composer").appendChild(composerButton);
+root("#question").value = "触发失败";
+await root("#composer").listeners.submit({ preventDefault() {} });
+assert.deepEqual(failureMessages, [{ text: "触发失败", kind: "user" }], "a failed turn does not append a second assistant bubble");
+assert.equal(failureCards.at(-1).text, "请求无法处理", "the error stays inside the original assistant result card");
+context.addMessage = originalAddMessage;
+context.buildCard = originalBuildCard;
+context.fetch = originalFailureFetch;
+
 const semanticFixtures = [
   ["link", { link_id: "link-1", link_type: "campaign_active_in_region", source_object_id: "campaign:a", target_object_id: "region:cn-south", valid_from: "2026-01-01", valid_to: "2026-12-31" }, ["link_id", "link_type", "source_object_id", "target_object_id", "valid_from", "valid_to"]],
   ["event", { event_id: "event-1", event_type: "campaign_ended_early", campaign_id: "campaign:a", occurred_at: "2026-03-01", planned_end_on: "2026-03-31", actual_end_on: "2026-03-01", valid_from: "2026-03-01", valid_to: "2026-12-31" }, ["event_id", "event_type", "campaign_id", "occurred_at", "planned_end_on", "actual_end_on", "valid_from", "valid_to"]],
@@ -217,7 +586,7 @@ assert.equal(context.renderSemanticSource({ kind: "ontology_metric_reference", r
 
 context.setCubeDataAgentBearerToken("editor-token");
 const editableView = context.renderSemanticSource(source);
-assert.equal(editableView.querySelector("[data-action='correct']").textContent, "提出修正");
+assert.equal(editableView.querySelector("[data-action='correct']").textContent, "提出修正 / Propose");
 root("#source-drawer").classList.add("open");
 context.showWorkspace("conversation");
 await editableView.querySelector("[data-action='correct']").listeners.click();
@@ -310,16 +679,16 @@ assert.match(requests.at(-1).url, /^\/ontology\/sources\/object\//, "rejection r
 assert.equal(requests.filter((request) => request.url.startsWith("/ontology/change-requests")).every((request) => request.options.method === "POST"), true, "governance uses explicit POST commands only");
 
 const originalFetch = context.fetch;
-let resolveCatalog;
+const resolveCatalog = [];
 context.fetch = (url, options) => {
   if (!url.startsWith("/ontology/catalog")) return originalFetch(url, options);
-  return new Promise((resolve) => { resolveCatalog = resolve; });
+  return new Promise((resolve) => { resolveCatalog.push(resolve); });
 };
-const catalogLoading = context.loadOntologyCatalog("object");
-assert.equal(root("#load-ontology-catalog").disabled, true, "catalog control disables while its request is loading");
-resolveCatalog({ ok: true, json: async () => [] });
+const catalogLoading = context.loadOntologyTopology();
+assert.equal(root("#refresh-ontology-topology").disabled, true, "topology refresh disables while its requests are loading");
+resolveCatalog.forEach((resolve) => resolve({ ok: true, json: async () => [] }));
 await catalogLoading;
-assert.equal(root("#load-ontology-catalog").disabled, false, "catalog control re-enables after loading");
+assert.equal(root("#refresh-ontology-topology").disabled, false, "topology refresh re-enables after loading");
 context.fetch = originalFetch;
 
 assert.equal(context.sourceTargetKind({ kind: "dimension_binding" }), "binding", "presentation binding kind maps to the API target kind");

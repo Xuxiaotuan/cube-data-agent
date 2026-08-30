@@ -7,6 +7,7 @@ import pytest
 
 from app.auth import Principal
 from app.ontology.contracts import (
+    CampaignObject,
     CampaignEndedEarlyEvent,
     DimensionBinding,
     OntologyLink,
@@ -36,6 +37,14 @@ class RecordingGateway:
 
     async def get_object(self, object_id, *, principal):
         self.principals.append(principal)
+        if object_id.startswith("campaign:"):
+            return CampaignObject(
+                object_type="campaign",
+                object_id=object_id,
+                name="夏季活动",
+                valid_from=date(2026, 6, 1),
+                valid_to=date(2026, 7, 31),
+            )
         return RegionObject(
             object_type="region",
             object_id=object_id,
@@ -118,11 +127,14 @@ async def test_capability_exposes_only_whitelisted_read_results_and_propagates_p
         ]
     }
     assert found["object"]["object_id"] == "region:cn-south"
-    assert context["object"]["object_id"] == "region:cn-south"
+    assert {item["object_id"] for item in context["objects"]} == {
+        "campaign:summer-2026",
+        "region:cn-south",
+    }
     assert context["links"][0]["link_id"] == "link:campaign-region"
     assert context["dimension_bindings"][0]["cube_filter_value"] == "华南"
     assert events["events"][0]["event_type"] == "campaign_ended_early"
-    assert gateway.principals == [principal] * 6
+    assert gateway.principals == [principal] * 7
 
 
 def test_capability_has_no_action_execution_or_confirmation_surface():

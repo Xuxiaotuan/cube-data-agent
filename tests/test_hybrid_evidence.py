@@ -290,16 +290,29 @@ def test_cube_filter_takes_precedence_over_an_inconsistent_result_row():
         )
 
 
-def test_rejects_binding_when_cube_has_no_corresponding_filter():
+def test_breakdown_row_can_satisfy_dimension_binding_without_a_query_filter():
     cube_evidence = _cube_evidence()
     cube_evidence.query_summary = {"query": {"filters": []}}
 
-    with pytest.raises(ValueError, match="positive equals Cube filter"):
+    pack = _compose(claims=[_association()], cube_evidence=cube_evidence)
+
+    assert pack.dimension_bindings[0].cube_filter_value == "华南"
+
+
+def test_rejects_binding_when_neither_filter_nor_result_row_matches():
+    cube_evidence = _cube_evidence()
+    cube_evidence.query_summary = {"query": {"filters": []}}
+    cube_evidence.result_sets[0].columns = ["sales.net_revenue"]
+    cube_evidence.result_sets[0].rows = [{"sales.net_revenue": "151528.00"}]
+
+    with pytest.raises(ValueError, match="positive equals Cube filter or result row"):
         _compose(claims=[_association()], cube_evidence=cube_evidence)
 
 
 def test_non_filter_metadata_cannot_satisfy_dimension_binding():
     cube_evidence = _cube_evidence()
+    cube_evidence.result_sets[0].columns = ["sales.net_revenue"]
+    cube_evidence.result_sets[0].rows = [{"sales.net_revenue": "151528.00"}]
     cube_evidence.query_summary = {
         "query": {"filters": []},
         "metadata": {
@@ -313,7 +326,7 @@ def test_non_filter_metadata_cannot_satisfy_dimension_binding():
         },
     }
 
-    with pytest.raises(ValueError, match="positive equals Cube filter"):
+    with pytest.raises(ValueError, match="positive equals Cube filter or result row"):
         _compose(claims=[_association()], cube_evidence=cube_evidence)
 
 

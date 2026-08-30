@@ -75,13 +75,15 @@ Local Ontology 只访问 `ontology` schema。专用 `ontology_app` 角色不是 
 
 如果 Agent 同时读取 Cube 与 Ontology、但没有完成 `finalize_hybrid_analysis`，系统不会发布模型生成的关联或因果判断，而是降级为仅展示已验证的 Cube 结果。
 
+业务语义工作区把对象、关系、事件和 Cube Binding 放在同一张三层拓扑图中。全局概览适合看整体关系；语义视图、搜索和节点聚焦用于拆开较大的图。单次最多展示 30 个节点，超过后要求继续搜索或切换视图，避免节点和连线堆叠。点击节点或关系会在右侧打开版本、有效期、证据和治理操作。
+
 ## 网页输出
 
-![数据回答、图表、表格、来源与执行轨迹](docs/assets/readme-data-trace-example.png)
+![真实联合分析对话：结论、Claim、图表、来源与折叠执行轨迹](docs/assets/readme-hybrid-conversation.png)
 
-![普通对话](docs/assets/readme-general-chat-example.png)
+![业务语义拓扑：对象、事件、关系和 Cube 语义](docs/assets/readme-ontology-topology.png)
 
-数据回答在同一个 AI 消息块中展示结论和一个可切换的数据区域。只有数据形状支持时才显示柱状图、折线图或饼图；原始表格始终可核查。数字、表格行和 Claim 可以打开对应 Query、口径、筛选条件和对象或事件来源。执行轨迹默认折叠。普通回答只显示流式文字。
+数据回答在同一个 AI 消息块中展示结论和一个可切换的数据区域。只有数据形状支持时才显示柱状图、折线图或饼图；原始表格始终可核查。指标、维度和数据集标题使用业务名称，数字、表格行和 Claim 可以打开对应 Query、口径、筛选条件和对象或事件来源。执行轨迹默认折叠。普通回答只显示流式文字。
 
 ## SSE 与会话
 
@@ -98,6 +100,8 @@ Local Ontology 只访问 `ontology` schema。专用 `ontology_app` 角色不是 
 | `failed` | 脱敏错误码与提示，并终止本轮 |
 
 相同 `thread_id` 和相同身份会保存用户问题、Agent 最终回答及已确认的结构化语义上下文。不会保存私有思维、工具协议消息和原始图表载荷。默认每轮向模型恢复最近的完整问答，字符预算为 `8000`；单次用户问题最多 `2000` 个字符。不同 tenant、subject、role 或 region 不共享历史。
+
+网页在当前标签页的 `sessionStorage` 中保存 `thread_id`。同一标签页刷新后可以继续此前上下文，但不会把旧 AnswerCard 重新绘制到页面；关闭标签页后会创建新的网页会话。一个包含明确时间和指标或维度的完整新问题会从干净的分析上下文开始，不继承上一轮筛选；“继续查看”或只补充时间仍会沿用已确认上下文。
 
 ## 身份、权限与 Action
 

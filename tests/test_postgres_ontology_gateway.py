@@ -1,0 +1,653 @@
+from __future__ import annotations
+
+import os
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
+from uuid import uuid4
+
+import psycopg
+import pytest
+import pytest_asyncio
+from psycopg import OperationalError
+from psycopg.errors import CheckViolation, InsufficientPrivilege, UndefinedTable
+from psycopg_pool import AsyncConnectionPool
+
+from app.auth import Principal
+from app.infrastructure import postgres_ontology_gateway as postgres_gateway_module
+from app.infrastructure.postgres_ontology_gateway import PostgresOntologyGateway
+from app.ontology.gateway import DefinitiveOntologyActionError, UncertainOntologyActionError
+
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.skipif(
+        os.getenv("RUN_LOCAL_ONTOLOGY_EVALS") != "1",
+        reason="set RUN_LOCAL_ONTOLOGY_EVALS=1 to run real PostgreSQL ontology checks",
+    ),
+]
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ADMIN_DSN = os.getenv(
+    "LOCAL_ONTOLOGY_ADMIN_DSN", "postgresql://analytics:analytics@localhost:5432/analytics"
+)
+APP_DSN = os.getenv(
+    "LOCAL_ONTOLOGY_DATABASE_URL", "postgresql://ontology_app:ontology_app@localhost:5432/analytics"
+)
+
+
+def assert_check_violation(
+    connection,
+    statement: str,
+    *,
+    match: str,
+    parameters: tuple[object, ...] = (),
+) -> None:
+    connection.execute("SAVEPOINT expected_check_violation")
+    try:
+        with pytest.raises(CheckViolation, match=match):
+            connection.execute(statement, parameters)
+    finally:
+        connection.execute("ROLLBACK TO SAVEPOINT expected_check_violation")
+        connection.execute("RELEASE SAVEPOINT expected_check_violation")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def apply_local_ontology_schema() -> None:
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute((ROOT / "data" / "local_ontology.sql").read_text(encoding="utf-8"))
+
+
+@pytest_asyncio.fixture
+async def app_pool() -> AsyncConnectionPool:
+    pool = AsyncConnectionPool(APP_DSN, min_size=1, max_size=2, open=False)
+    await pool.open()
+    try:
+        yield pool
+    finally:
+        await pool.close()
+
+
+@pytest_asyncio.fixture
+async def gateway(app_pool: AsyncConnectionPool) -> PostgresOntologyGateway:
+    return PostgresOntologyGateway(app_pool)
+
+
+@pytest.fixture
+def admin() -> Principal:
+    return Principal(role="admin", region=None, subject="alice", tenant="tenant-a")
+
+
+@pytest.fixture
+def south_manager() -> Principal:
+    return Principal(
+        role="regional_manager",
+        region="华南",
+        subject="south-manager",
+        tenant="tenant-a",
+    )
+
+
+@pytest.fixture
+def alternate_campaign() -> str:
+    campaign_id = f"campaign:fall-2026-{uuid4().hex}"
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute(
+            """
+            INSERT INTO ontology.business_object
+                (tenant_id, object_id, object_type, name, valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign', '秋季促销', DATE '2026-09-01', DATE '2026-09-30')
+            ON CONFLICT (tenant_id, object_id) DO NOTHING
+            """,
+            (campaign_id,),
+        )
+    try:
+        yield campaign_id
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute(
+                "DELETE FROM ontology.business_object WHERE tenant_id = 'tenant-a' AND object_id = %s",
+                (campaign_id,),
+            )
+
+
+@pytest.fixture
+def campaign_review_key() -> str:
+    key = f"task-1-review-idempotency-{uuid4()}"
+    try:
+        yield key
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute(
+                """
+                DELETE FROM ontology.campaign_review
+                WHERE tenant_id = 'tenant-a' AND idempotency_key = %s
+                """,
+                (key,),
+            )
+
+
+async def test_gateway_reads_seeded_objects_relationships_events_bindings_and_metric(
+    gateway: PostgresOntologyGateway, admin: Principal
+) -> None:
+    """Breaks if SQL mapping, temporal filters, or contract conversion regresses."""
+    await gateway.probe()
+    objects = await gateway.search_objects("夏季", object_types={"campaign"}, principal=admin)
+
+    assert [(item.object_id, item.name) for item in objects] == [
+        ("campaign:summer-2026", "夏季促销")
+    ]
+    campaign = await gateway.get_object("campaign:summer-2026", principal=admin)
+    assert campaign.object_type == "campaign"
+    assert campaign.name == "夏季促销"
+
+    links = await gateway.list_links(
+        "campaign:summer-2026", valid_on=date(2026, 7, 20), principal=admin
+    )
+    assert {(item.link_type, item.target_object_id) for item in links} == {
+        ("campaign_active_in_region", "region:cn-south"),
+        ("campaign_targets_product_category", "product_category:apparel"),
+    }
+    assert (
+        await gateway.list_links("campaign:summer-2026", valid_on=date(2027, 1, 1), principal=admin)
+        == []
+    )
+
+    events = await gateway.list_events(
+        "campaign:summer-2026",
+        start_date=date(2026, 7, 1),
+        end_date=date(2026, 7, 31),
+        principal=admin,
+    )
+    assert [(item.event_id, item.actual_end_on) for item in events] == [
+        ("event:summer-2026-ended-early", date(2026, 7, 20))
+    ]
+    bindings = await gateway.get_dimension_bindings(
+        {"region:cn-south", "product_category:apparel"}, principal=admin
+    )
+    assert {(item.object_id, item.cube_member_id, item.cube_filter_value) for item in bindings} == {
+        ("region:cn-south", "sales.region", "华南"),
+        ("product_category:apparel", "sales.product_category", "服饰"),
+    }
+    metric = await gateway.get_metric_reference("sales.net_revenue", principal=admin)
+    assert (metric.display_name, metric.certification_status) == ("销售额", "certified")
+    await gateway.probe()
+
+
+async def test_database_rejects_semantically_invalid_ontology_rows() -> None:
+    """Breaks if PostgreSQL accepts wrong link types or cross-object dates."""
+    suffix = uuid4().hex
+    with psycopg.connect(ADMIN_DSN) as connection:
+        assert_check_violation(
+            connection,
+            """
+            INSERT INTO ontology.object_link
+                (tenant_id, link_id, link_type, source_object_id,
+                 target_object_id, valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign_active_in_region',
+                    'region:cn-south', 'campaign:summer-2026',
+                    DATE '2026-07-01', DATE '2026-07-31')
+            """,
+            match="object_link endpoints",
+            parameters=(f"link:invalid-direction-{suffix}",),
+        )
+        assert_check_violation(
+            connection,
+            """
+            INSERT INTO ontology.object_link
+                (tenant_id, link_id, link_type, source_object_id,
+                 target_object_id, valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign_active_in_region',
+                    'campaign:summer-2026', 'region:cn-south',
+                    DATE '2027-01-01', DATE '2027-01-31')
+            """,
+            match="object_link validity",
+            parameters=(f"link:invalid-validity-{suffix}",),
+        )
+        event_insert = """
+            INSERT INTO ontology.business_event
+                (tenant_id, event_id, event_type, campaign_id, occurred_at,
+                 planned_end_on, actual_end_on, valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign_ended_early', %s,
+                    TIMESTAMPTZ '2026-07-20 00:00:00+00',
+                    DATE '2026-07-31', %s, %s, DATE '2026-07-31')
+        """
+        assert_check_violation(
+            connection,
+            event_insert,
+            match="business_event target",
+            parameters=(
+                f"event:invalid-target-{suffix}",
+                "region:cn-south",
+                date(2026, 7, 20),
+                date(2026, 7, 1),
+            ),
+        )
+        assert_check_violation(
+            connection,
+            event_insert,
+            match="business_event occurrence",
+            parameters=(
+                f"event:invalid-actual-date-{suffix}",
+                "campaign:summer-2026",
+                date(2026, 7, 19),
+                date(2026, 7, 1),
+            ),
+        )
+        assert_check_violation(
+            connection,
+            event_insert,
+            match="business_event occurrence",
+            parameters=(
+                f"event:invalid-event-validity-{suffix}",
+                "campaign:summer-2026",
+                date(2026, 7, 20),
+                date(2026, 7, 21),
+            ),
+        )
+        assert_check_violation(
+            connection,
+            """
+            INSERT INTO ontology.dimension_binding
+                (tenant_id, binding_id, object_id, object_type, cube_member_id,
+                 cube_filter_value, valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'product_category:apparel', 'region',
+                    'sales.region', '华南', DATE '2026-07-01', DATE '2026-07-31')
+            """,
+            match="dimension_binding object type",
+            parameters=(f"binding:invalid-target-{suffix}",),
+        )
+        assert_check_violation(
+            connection,
+            """
+            UPDATE ontology.business_object
+            SET valid_to = DATE '2026-07-15'
+            WHERE tenant_id = 'tenant-a'
+              AND object_id = 'campaign:summer-2026'
+            """,
+            match="business_object update",
+        )
+        connection.rollback()
+
+
+async def test_database_keeps_review_targets_typed_as_campaigns() -> None:
+    suffix = uuid4().hex
+    campaign_id = f"campaign:review-only-integrity-{suffix}"
+    review_key = f"review-only-integrity-{suffix}"
+    operation_id = f"operation:review-only-integrity-{suffix}"
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute(
+            "DELETE FROM ontology.campaign_review WHERE tenant_id = 'tenant-a' "
+            "AND idempotency_key = %s",
+            (review_key,),
+        )
+        connection.execute(
+            "DELETE FROM ontology.business_object WHERE tenant_id = 'tenant-a' AND object_id = %s",
+            (campaign_id,),
+        )
+        connection.execute(
+            """
+            INSERT INTO ontology.business_object
+                (tenant_id, object_id, object_type, name, valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign', '复核目标',
+                    DATE '2026-07-01', DATE '2026-07-31')
+            """,
+            (campaign_id,),
+        )
+        connection.execute(
+            """
+            INSERT INTO ontology.campaign_review
+                (tenant_id, idempotency_key, campaign_id, subject, reason,
+                 operation_id, status)
+            VALUES ('tenant-a', %s, %s, 'integrity-test', '验证对象类型',
+                    %s, 'succeeded')
+            """,
+            (review_key, campaign_id, operation_id),
+        )
+        connection.execute("BEGIN")
+        try:
+            with pytest.raises(CheckViolation, match="business_object update"):
+                connection.execute(
+                    """
+                    UPDATE ontology.business_object
+                    SET object_type = 'region'
+                    WHERE tenant_id = 'tenant-a' AND object_id = %s
+                    """,
+                    (campaign_id,),
+                )
+        finally:
+            connection.execute("ROLLBACK")
+            connection.execute(
+                "DELETE FROM ontology.campaign_review WHERE tenant_id = 'tenant-a' "
+                "AND idempotency_key = %s",
+                (review_key,),
+            )
+            connection.execute(
+                "DELETE FROM ontology.business_object WHERE tenant_id = 'tenant-a' "
+                "AND object_id = %s",
+                (campaign_id,),
+            )
+
+
+async def test_gateway_enforces_tenant_and_regional_object_visibility(
+    gateway: PostgresOntologyGateway, admin: Principal, south_manager: Principal
+) -> None:
+    """Breaks if transaction context or RLS object-grant filtering is bypassed."""
+    admin_objects = await gateway.search_objects("", principal=admin)
+    manager_objects = await gateway.search_objects("", principal=south_manager)
+    other_tenant = Principal(role="admin", region=None, subject="bob", tenant="tenant-b")
+    other_objects = await gateway.search_objects("", principal=other_tenant)
+
+    assert {item.object_id for item in admin_objects} == {
+        "campaign:summer-2026",
+        "product_category:apparel",
+        "region:cn-east",
+        "region:cn-south",
+    }
+    assert {item.object_id for item in manager_objects} == {
+        "campaign:summer-2026",
+        "region:cn-south",
+    }
+    assert [(item.object_id, item.name) for item in other_objects] == [
+        ("region:tenant-b-north", "租户B华北")
+    ]
+
+
+async def test_regional_manager_inherits_visibility_for_links_events_and_bindings(
+    gateway: PostgresOntologyGateway, south_manager: Principal
+) -> None:
+    """Breaks if related ontology rows bypass the granted-object RLS policy."""
+    links = await gateway.list_links(
+        "campaign:summer-2026", valid_on=date(2026, 7, 20), principal=south_manager
+    )
+    events = await gateway.list_events(
+        "campaign:summer-2026",
+        start_date=date(2026, 7, 1),
+        end_date=date(2026, 7, 31),
+        principal=south_manager,
+    )
+    bindings = await gateway.get_dimension_bindings(
+        {"region:cn-south", "product_category:apparel"}, principal=south_manager
+    )
+
+    assert [(link.link_type, link.target_object_id) for link in links] == [
+        ("campaign_active_in_region", "region:cn-south")
+    ]
+    assert [event.event_id for event in events] == ["event:summer-2026-ended-early"]
+    assert [binding.object_id for binding in bindings] == ["region:cn-south"]
+    assert await gateway.list_links("region:cn-east", principal=south_manager) == []
+    assert (
+        await gateway.get_dimension_bindings({"product_category:apparel"}, principal=south_manager)
+        == []
+    )
+    with pytest.raises(LookupError):
+        await gateway.get_object("region:cn-east", principal=south_manager)
+
+
+async def test_campaign_review_is_idempotent_and_reconcilable(
+    gateway: PostgresOntologyGateway,
+    admin: Principal,
+    alternate_campaign: str,
+    campaign_review_key: str,
+) -> None:
+    """Breaks if concurrent or conflicting requests reuse an idempotency key unsafely."""
+    key = campaign_review_key
+    operation_ids = await asyncio.gather(
+        *(
+            gateway.execute_campaign_review("campaign:summer-2026", "需要复核", key, admin)
+            for _ in range(8)
+        )
+    )
+
+    assert len(set(operation_ids)) == 1
+    first = operation_ids[0]
+    with psycopg.connect(ADMIN_DSN) as connection:
+        count = connection.execute(
+            "SELECT count(*) FROM ontology.campaign_review WHERE tenant_id = 'tenant-a' AND idempotency_key = %s",
+            (key,),
+        ).fetchone()[0]
+    assert count == 1
+
+    result = await gateway.get_campaign_review_result(key, principal=admin)
+    assert (result.status, result.external_action_id) == ("succeeded", first)
+    with pytest.raises(DefinitiveOntologyActionError):
+        await gateway.execute_campaign_review("campaign:summer-2026", "不同理由", key, admin)
+    with pytest.raises(DefinitiveOntologyActionError):
+        await gateway.execute_campaign_review(alternate_campaign, "需要复核", key, admin)
+    with pytest.raises(DefinitiveOntologyActionError):
+        await gateway.execute_campaign_review(
+            "campaign:summer-2026",
+            "需要复核",
+            key,
+            Principal(role="admin", region=None, subject="another-user", tenant="tenant-a"),
+        )
+
+
+async def test_ontology_role_cannot_read_cube_analytics_tables(
+    app_pool: AsyncConnectionPool,
+) -> None:
+    """Breaks if the dedicated role receives analytical-table privileges."""
+    async with app_pool.connection() as connection:
+        async with connection.transaction():
+            with pytest.raises(InsufficientPrivilege):
+                await connection.execute("SELECT * FROM analytics.sales_wide LIMIT 1")
+        async with connection.transaction():
+            with pytest.raises(InsufficientPrivilege):
+                await connection.execute("SELECT * FROM analytics.inventory_wide LIMIT 1")
+
+
+async def test_probe_rejects_any_effective_analytics_table_select_privilege(
+    gateway: PostgresOntologyGateway,
+) -> None:
+    """Breaks if probe checks only one analytics table or cannot detect effective grants."""
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute("GRANT SELECT ON analytics.inventory_wide TO ontology_app")
+    try:
+        with pytest.raises(RuntimeError, match="analytics privileges"):
+            await gateway.probe()
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute("REVOKE SELECT ON analytics.inventory_wide FROM ontology_app")
+
+
+async def test_probe_rejects_bypassrls_and_role_owns_no_ontology_relations(
+    gateway: PostgresOntologyGateway,
+    app_pool: AsyncConnectionPool,
+) -> None:
+    """Breaks if the application role can bypass or own away the RLS boundary."""
+    async with app_pool.connection() as connection:
+        row = await (
+            await connection.execute(
+                """
+                SELECT role.rolname, role.rolsuper, role.rolbypassrls,
+                       count(relation.oid) FILTER (WHERE schema.oid IS NOT NULL)
+                FROM pg_roles AS role
+                LEFT JOIN pg_class AS relation ON relation.relowner = role.oid
+                LEFT JOIN pg_namespace AS schema
+                       ON schema.oid = relation.relnamespace
+                      AND schema.nspname = 'ontology'
+                WHERE role.rolname = current_user
+                GROUP BY role.rolname, role.rolsuper, role.rolbypassrls
+                """
+            )
+        ).fetchone()
+    assert row == ("ontology_app", False, False, 0)
+
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute("ALTER ROLE ontology_app BYPASSRLS")
+    try:
+        with pytest.raises(RuntimeError, match="role security"):
+            await gateway.probe()
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute("ALTER ROLE ontology_app NOBYPASSRLS")
+
+    await gateway.probe()
+
+
+async def test_execute_maps_deterministic_permission_denial_without_database_detail(
+    gateway: PostgresOntologyGateway, admin: Principal
+) -> None:
+    """Breaks if a definite database rejection leaks driver details to callers."""
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute("REVOKE INSERT ON ontology.campaign_review FROM ontology_app")
+    try:
+        with pytest.raises(DefinitiveOntologyActionError) as error:
+            await gateway.execute_campaign_review(
+                "campaign:summer-2026", "需要复核", f"permission-denied-{uuid4()}", admin
+            )
+        assert "permission denied" not in str(error.value).lower()
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute("GRANT INSERT ON ontology.campaign_review TO ontology_app")
+
+
+class _CommitFailureConnection:
+    _row: dict[str, str] | tuple[int] | None = None
+
+    def cursor(self, **_kwargs):
+        return self
+
+    async def execute(self, statement: str, _parameters=None) -> None:
+        if "SELECT operation_id" in statement:
+            self._row = None
+        elif "SELECT 1 FROM ontology.business_object" in statement:
+            self._row = (1,)
+        elif "INSERT INTO ontology.campaign_review" in statement:
+            self._row = {"operation_id": "local-review:uncommitted"}
+        else:
+            self._row = None
+
+    async def fetchone(self):
+        return self._row
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+        raise OperationalError("connection lost during commit")
+
+
+class _CommitFailurePool:
+    @asynccontextmanager
+    async def connection(self):
+        yield _CommitFailureConnection()
+
+
+async def test_execute_maps_commit_uncertainty_to_a_sanitized_retryable_error(
+    admin: Principal,
+) -> None:
+    """Breaks if a commit-time connection loss is reported as a definitive outcome."""
+    gateway = PostgresOntologyGateway(_CommitFailurePool())
+
+    with pytest.raises(UncertainOntologyActionError) as error:
+        await gateway.execute_campaign_review(
+            "campaign:summer-2026", "需要复核", "commit-uncertain", admin
+        )
+
+    assert "connection lost" not in str(error.value).lower()
+
+
+class _ProgrammingFailureConnection:
+    def cursor(self, **_kwargs):
+        return self
+
+    async def execute(self, statement: str, _parameters=None) -> None:
+        if "set_config" not in statement:
+            raise UndefinedTable("ontology.campaign_review is missing")
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
+
+class _ProgrammingFailurePool:
+    @asynccontextmanager
+    async def connection(self):
+        yield _ProgrammingFailureConnection()
+
+
+async def test_execute_does_not_reclassify_programming_errors_as_business_rejections(
+    admin: Principal,
+) -> None:
+    """Breaks if migration defects make ActionService record a definite business failure."""
+    gateway = PostgresOntologyGateway(_ProgrammingFailurePool())
+
+    with pytest.raises(UndefinedTable):
+        await gateway.execute_campaign_review(
+            "campaign:summer-2026", "需要复核", "programming-error", admin
+        )
+
+
+class _RecordingPool:
+    instance: "_RecordingPool | None" = None
+
+    def __init__(self, conninfo: str, *, min_size: int, max_size: int, open: bool):
+        self.conninfo = conninfo
+        self.min_size = min_size
+        self.max_size = max_size
+        self.open_argument = open
+        self.opened = False
+        self.closed = False
+        type(self).instance = self
+
+    async def open(self) -> None:
+        self.opened = True
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+async def test_infrastructure_runtime_factory_owns_pool_construction_and_close(monkeypatch) -> None:
+    """Breaks if a caller must import psycopg_pool to create or close the gateway runtime."""
+    monkeypatch.setattr(postgres_gateway_module, "AsyncConnectionPool", _RecordingPool)
+
+    runtime = await postgres_gateway_module.create_postgres_ontology_runtime(
+        "postgresql://ontology_app:ontology_app@localhost:5432/analytics",
+        min_size=3,
+        max_size=7,
+    )
+
+    pool = _RecordingPool.instance
+    assert pool is not None
+    assert (pool.conninfo, pool.min_size, pool.max_size, pool.open_argument, pool.opened) == (
+        "postgresql://ontology_app:ontology_app@localhost:5432/analytics",
+        3,
+        7,
+        False,
+        True,
+    )
+    assert runtime.gateway._pool is pool
+    await runtime.close()
+    assert pool.closed
+
+
+class _OpenAndCloseFailurePool(_RecordingPool):
+    async def open(self) -> None:
+        self.opened = True
+        raise RuntimeError("open failed")
+
+    async def close(self) -> None:
+        self.closed = True
+        raise RuntimeError("close failed")
+
+
+async def test_infrastructure_runtime_factory_preserves_open_error_when_close_fails(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        postgres_gateway_module,
+        "AsyncConnectionPool",
+        _OpenAndCloseFailurePool,
+    )
+
+    with pytest.raises(RuntimeError, match="open failed"):
+        await postgres_gateway_module.create_postgres_ontology_runtime(
+            "postgresql://ontology_app:ontology_app@localhost:5432/analytics"
+        )
+
+    pool = _OpenAndCloseFailurePool.instance
+    assert pool is not None
+    assert pool.opened
+    assert pool.closed

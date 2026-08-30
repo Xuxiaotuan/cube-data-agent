@@ -6,10 +6,11 @@ services:
       POSTGRES_USER: analytics
       POSTGRES_PASSWORD: analytics
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./data/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+      - ./data/local_ontology.sql:/docker-entrypoint-initdb.d/002-local-ontology.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U analytics -d analytics"]
       interval: 5s
@@ -37,7 +38,7 @@ services:
       CUBEJS_EXT_DB_TYPE: cubestore
       CUBEJS_EXT_DB_HOST: cubestore
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     volumes:
       - ./cube:/cube/conf
     healthcheck:

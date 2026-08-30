@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.evidence.contracts import Claim
+from app.evidence.rendering import render_claim
 
 
 def _is_numeric(value: Any) -> bool:
@@ -44,9 +48,8 @@ def _query_summary(queries: list[dict[str, Any]]) -> str:
     query = first.get("query", {})
     measures = query.get("measures", [])
     dimensions = query.get("dimensions", [])
-    return (
-        f"生成 {len(queries)} 个 Cube 查询，指标：{', '.join(measures) or '未指定'}"
-        + (f"，维度：{', '.join(dimensions)}" if dimensions else "")
+    return f"生成 {len(queries)} 个 Cube 查询，指标：{', '.join(measures) or '未指定'}" + (
+        f"，维度：{', '.join(dimensions)}" if dimensions else ""
     )
 
 
@@ -54,6 +57,17 @@ class EvidenceReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
+    canonical_id: str = ""
+    kind: Literal[
+        "cube_query",
+        "cube_row",
+        "ontology_object",
+        "ontology_link",
+        "ontology_event",
+        "dimension_binding",
+        "cube_key",
+        "cube_calculation",
+    ] = "cube_query"
     purpose: str = ""
     query: dict[str, Any] = Field(default_factory=dict)
     rows: list[dict[str, Any]] = Field(default_factory=list)
@@ -91,6 +105,27 @@ class TraceStep(BaseModel):
     output: Any = None
 
 
+class ClaimReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    type: Literal["fact", "association", "hypothesis", "recommendation"]
+    display_text: str
+    source_refs: list[str] = Field(default_factory=list)
+    depends_on_claim_ids: list[str] = Field(default_factory=list)
+    requires_confirmation: bool = False
+    fact_kind: Literal["cube_observation", "ontology_observation"] | None = None
+    relationship_kind: (
+        Literal[
+            "temporal_association",
+            "dimension_association",
+            "temporal_dimension_association",
+        ]
+        | None
+    ) = None
+    statement: str | None = None
+
+
 class AnswerCard(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -99,15 +134,24 @@ class AnswerCard(BaseModel):
     visualizations: list[VisualizationSpec] = Field(default_factory=list)
     tables: list[VisualizationSpec] = Field(default_factory=list)
     evidence: list[EvidenceReference] = Field(default_factory=list)
+    claims: list[ClaimReference] = Field(default_factory=list)
     trace: list[TraceStep] = Field(default_factory=list)
 
     @classmethod
-    def from_state(cls, state: dict[str, Any]) -> AnswerCard:
+    def from_state(
+        cls,
+        state: dict[str, Any],
+        *,
+        source_namespace: str | None = None,
+    ) -> AnswerCard:
         state = dict(state)
+        hybrid = _as_dict(state.get("hybrid_evidence"))
         pack = state.get("evidence_pack")
+        if not pack and hybrid:
+            pack = hybrid.get("cube_evidence")
         payload = pack.model_dump() if hasattr(pack, "model_dump") else (pack or {})
         evidence = state.get("evidence", {})
-        query = evidence.get("query") if isinstance(evidence, dict) else {}
+        query = (evidence.get("query") or {}) if isinstance(evidence, dict) else {}
         query_by_id = {
             item.get("name", ""): item.get("query", {})
             for item in state.get("cube_queries", [])
@@ -115,39 +159,175 @@ class AnswerCard(BaseModel):
         }
         result_sets = payload.get("result_sets", [])
         semantic_context = payload.get("semantic_context", {})
-        references = [
-            EvidenceReference(
-                id=item.get("query_id", f"result_{index}"),
-                purpose=item.get("purpose", ""),
-                query=query_by_id.get(item.get("query_id", ""), query if index == 0 else {}),
-                rows=item.get("rows", []),
-                row_count=item.get("row_count", len(item.get("rows", []))),
-                semantic_context=semantic_context,
+
+        def public_id(identifier: str) -> str:
+            return f"{source_namespace}:{identifier}" if source_namespace else identifier
+
+        source_ids: dict[str, str] = {}
+        references: list[EvidenceReference] = []
+        for index, item in enumerate(result_sets):
+            query_id = str(item.get("query_id", f"result_{index}"))
+            canonical_id = f"cube:{quote(query_id, safe='')}"
+            reference_id = public_id(canonical_id)
+            source_ids[canonical_id] = reference_id
+            references.append(
+                EvidenceReference(
+                    id=reference_id,
+                    canonical_id=canonical_id,
+                    kind="cube_query",
+                    purpose=item.get("purpose", ""),
+                    query=query_by_id.get(query_id, query if index == 0 else {}),
+                    rows=item.get("rows", []),
+                    row_count=item.get("row_count", len(item.get("rows", []))),
+                    semantic_context=semantic_context,
+                )
             )
-            for index, item in enumerate(result_sets)
-        ]
         row_references: list[EvidenceReference] = []
         for reference in references:
             for index, row in enumerate(reference.rows):
-                row_references.append(EvidenceReference(
-                    id=f"{reference.id}:row:{index}",
-                    purpose=f"{reference.purpose or '结果'} · 第 {index + 1} 行",
-                    query=reference.query,
-                    rows=[row],
-                    row_count=1,
-                    semantic_context=reference.semantic_context,
-                ))
+                canonical_id = f"{reference.canonical_id}:row:{index}"
+                reference_id = f"{reference.id}:row:{index}"
+                source_ids[canonical_id] = reference_id
+                row_references.append(
+                    EvidenceReference(
+                        id=reference_id,
+                        canonical_id=canonical_id,
+                        kind="cube_row",
+                        purpose=f"{reference.purpose or '结果'} · 第 {index + 1} 行",
+                        query=reference.query,
+                        rows=[row],
+                        row_count=1,
+                        semantic_context=reference.semantic_context,
+                    )
+                )
         references.extend(row_references)
-        source_ref = references[0].id if references else None
+
+        query_summary = payload.get("query_summary", {})
+        for key, value in payload.get("key_values", {}).items():
+            canonical_id = f"cube:key:{quote(str(key), safe='')}"
+            reference_id = public_id(canonical_id)
+            source_ids[canonical_id] = reference_id
+            references.append(
+                EvidenceReference(
+                    id=reference_id,
+                    canonical_id=canonical_id,
+                    kind="cube_key",
+                    purpose="Cube 关键指标值",
+                    query=query_summary,
+                    rows=[{"name": str(key), "value": value}],
+                    row_count=1,
+                    semantic_context=semantic_context,
+                )
+            )
+        for key, value in payload.get("calculations", {}).items():
+            canonical_id = f"cube:calculation:{quote(str(key), safe='')}"
+            reference_id = public_id(canonical_id)
+            source_ids[canonical_id] = reference_id
+            references.append(
+                EvidenceReference(
+                    id=reference_id,
+                    canonical_id=canonical_id,
+                    kind="cube_calculation",
+                    purpose="确定性计算结果",
+                    query=query_summary,
+                    rows=[{"name": str(key), "value": value}],
+                    row_count=1,
+                    semantic_context=semantic_context,
+                )
+            )
+
+        ontology_groups = (
+            ("ontology_objects", "ontology:object", "ontology_object", "业务对象", "object_id"),
+            ("ontology_links", "ontology:link", "ontology_link", "对象关系", "link_id"),
+            ("ontology_events", "ontology:event", "ontology_event", "业务事件", "event_id"),
+            (
+                "dimension_bindings",
+                "ontology:binding",
+                "dimension_binding",
+                "Cube 维度绑定",
+                "binding_id",
+            ),
+        )
+        for group, prefix, kind, purpose, identifier_field in ontology_groups:
+            for item in hybrid.get(group, []):
+                if not isinstance(item, dict) or not item.get(identifier_field):
+                    continue
+                canonical_id = f"{prefix}:{quote(str(item[identifier_field]), safe='')}"
+                reference_id = public_id(canonical_id)
+                source_ids[canonical_id] = reference_id
+                references.append(
+                    EvidenceReference(
+                        id=reference_id,
+                        canonical_id=canonical_id,
+                        kind=kind,
+                        purpose=purpose,
+                        rows=[item],
+                        row_count=1,
+                    )
+                )
+
+        claim_items = [
+            Claim.model_validate(item)
+            for item in hybrid.get("claims", [])
+            if isinstance(item, dict)
+        ]
+        claims_by_id: dict[str, Claim] = {}
+        for item in claim_items:
+            claims_by_id.setdefault(item.id, item)
+
+        def resolved_claim_sources(claim_id: str) -> list[str]:
+            resolved: list[str] = []
+            seen_sources: set[str] = set()
+            visited_claims: set[str] = set()
+            pending = [claim_id]
+            while pending:
+                current_id = pending.pop()
+                if current_id in visited_claims:
+                    continue
+                visited_claims.add(current_id)
+                current = claims_by_id.get(current_id)
+                if current is None:
+                    continue
+                for reference in current.evidence_refs:
+                    public_reference = source_ids.get(str(reference))
+                    if public_reference is None:
+                        raise ValueError(f"claim evidence source is not present: {reference}")
+                    if public_reference not in seen_sources:
+                        resolved.append(public_reference)
+                        seen_sources.add(public_reference)
+                dependencies = list(current.depends_on_claim_ids)
+                pending.extend(reversed(dependencies))
+            return resolved
+
+        claims = [
+            ClaimReference(
+                id=item.id,
+                type=item.type,
+                display_text=render_claim(item),
+                source_refs=resolved_claim_sources(item.id),
+                depends_on_claim_ids=list(item.depends_on_claim_ids),
+                requires_confirmation=item.requires_confirmation,
+                fact_kind=item.fact_kind,
+                relationship_kind=item.relationship_kind,
+                statement=item.statement,
+            )
+            for item in claim_items
+        ]
         key_values = payload.get("key_values", {})
         metrics = [
-            MetricValue(label=str(key), value=value, source_ref=source_ref)
+            MetricValue(
+                label=str(key),
+                value=value,
+                source_ref=source_ids.get(f"cube:key:{quote(str(key), safe='')}"),
+            )
             for key, value in key_values.items()
             if _is_numeric(value)
         ]
         visualizations: list[VisualizationSpec] = []
         tables: list[VisualizationSpec] = []
         for reference in references:
+            if reference.kind in {"cube_key", "cube_calculation"}:
+                continue
             if ":row:" in reference.id:
                 continue
             rows = reference.rows
@@ -184,46 +364,57 @@ class AnswerCard(BaseModel):
             metrics = []
         trace: list[TraceStep] = []
         if state.get("semantic_frame") or state.get("analysis_plan"):
-            trace.append(TraceStep(
-                id="semantic",
-                title="语义理解",
-                summary=_semantic_summary(state.get("semantic_frame") or state.get("analysis_plan")),
-                input=state.get("question"),
-                output=(state.get("semantic_frame") or state.get("analysis_plan")),
-            ))
+            trace.append(
+                TraceStep(
+                    id="semantic",
+                    title="语义理解",
+                    summary=_semantic_summary(
+                        state.get("semantic_frame") or state.get("analysis_plan")
+                    ),
+                    input=state.get("question"),
+                    output=(state.get("semantic_frame") or state.get("analysis_plan")),
+                )
+            )
         if state.get("cube_queries"):
-            trace.append(TraceStep(
-                id="query",
-                title="查询计划",
-                summary=_query_summary(state.get("cube_queries", [])),
-                input=state.get("semantic_frame") or state.get("analysis_plan"),
-                output=state.get("cube_queries"),
-            ))
+            trace.append(
+                TraceStep(
+                    id="query",
+                    title="查询计划",
+                    summary=_query_summary(state.get("cube_queries", [])),
+                    input=state.get("semantic_frame") or state.get("analysis_plan"),
+                    output=state.get("cube_queries"),
+                )
+            )
         if state.get("evidence_pack"):
-            trace.append(TraceStep(
-                id="result",
-                title="数据结果",
-                summary=f"Cube 返回 {payload.get('row_count', 0)} 行结构化结果",
-                input=state.get("cube_queries"),
-                output={"row_count": payload.get("row_count", 0), "result_sets": result_sets},
-            ))
+            trace.append(
+                TraceStep(
+                    id="result",
+                    title="数据结果",
+                    summary=f"Cube 返回 {payload.get('row_count', 0)} 行结构化结果",
+                    input=state.get("cube_queries"),
+                    output={"row_count": payload.get("row_count", 0), "result_sets": result_sets},
+                )
+            )
         if state.get("answer"):
-            trace.append(TraceStep(
-                id="answer",
-                title="分析回答",
-                summary=(
-                    "基于已验证的数据结果生成回答"
-                    if state.get("evidence_pack")
-                    else "根据对话上下文生成回答"
-                ),
-                input=payload if payload else state.get("question"),
-                output=state.get("answer"),
-            ))
+            trace.append(
+                TraceStep(
+                    id="answer",
+                    title="分析回答",
+                    summary=(
+                        "基于已验证的数据结果生成回答"
+                        if state.get("evidence_pack")
+                        else "根据对话上下文生成回答"
+                    ),
+                    input=payload if payload else state.get("question"),
+                    output=state.get("answer"),
+                )
+            )
         return cls(
             text=state.get("answer", ""),
             metrics=metrics,
             visualizations=visualizations,
             tables=tables,
             evidence=references,
+            claims=claims,
             trace=trace,
         )

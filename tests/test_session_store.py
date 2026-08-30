@@ -6,6 +6,14 @@ from app.auth import Principal
 
 ADMIN = Principal(role="admin", region=None)
 SOUTH_MANAGER = Principal(role="regional_manager", region="华南")
+ADMIN_A = Principal(role="admin", region=None, subject="user-a", tenant="tenant-1")
+ADMIN_B = Principal(role="admin", region=None, subject="user-b", tenant="tenant-1")
+ADMIN_OTHER_TENANT = Principal(
+    role="admin",
+    region=None,
+    subject="user-a",
+    tenant="tenant-2",
+)
 
 
 def exchanges(session):
@@ -110,4 +118,23 @@ def test_session_store_isolates_same_thread_by_principal(tmp_path):
     assert exchanges(store.load("shared-thread", SOUTH_MANAGER)) == [
         ("user", "华南销售额"),
         ("assistant", "40元"),
+    ]
+
+
+def test_session_store_isolates_same_role_and_region_by_verified_identity(tmp_path):
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    store.append_exchange(
+        "shared-thread",
+        ADMIN_A,
+        "A 的问题",
+        "A 的回答",
+        expected_generation=0,
+    )
+
+    assert store.load("shared-thread", ADMIN_B).messages == []
+    assert store.load("shared-thread", ADMIN_OTHER_TENANT).messages == []
+
+    assert exchanges(store.load("shared-thread", ADMIN_A)) == [
+        ("user", "A 的问题"),
+        ("assistant", "A 的回答"),
     ]

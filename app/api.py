@@ -1,31 +1,122 @@
 from __future__ import annotations
 
+import inspect
+import time
+from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from pathlib import Path
-import time
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Protocol
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.actions.contracts import ActionRecord
+from app.actions.service import (
+    ActionAccessError,
+    InvalidActionTransitionError,
+    MissingSubjectError,
+    StaleActionVersionError,
+)
 from app.agent.agentscope_events import encode_sse, event_to_sse
 from app.agent.agentscope_runtime import AgentScopeRuntime, RuntimeEvent
 from app.agent.skills import SkillRegistry
 from app.audit import AuditStore
 from app.auth import Principal, create_cube_token, principal_from_request
-from app.config import MAX_QUESTION_LENGTH, get_settings
+from app.config import MAX_QUESTION_LENGTH, Settings, get_settings
 from app.cube.capability import CubeCapability
 from app.cube.client import CubeClient, CubeClientError
 from app.llm import build_chat_model
+from app.ontology.runtime import (
+    OntologyActionServices,
+    build_local_ontology_action_services,
+)
 from app.presentation import AnswerCard
 
 
 class MessageRequest(BaseModel):
     question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
+
+
+class ActionCommandRequest(BaseModel):
+    expected_version: int = Field(gt=0)
+
+
+_PUBLIC_ACTION_FIELDS = {
+    "action_id",
+    "action_type",
+    "status",
+    "campaign_id",
+    "recommendation_claim_id",
+    "reason",
+    "version",
+}
+
+
+def _public_action(value: Any) -> dict[str, Any]:
+    action = ActionRecord.model_validate(value)
+    return action.model_dump(mode="json", include=_PUBLIC_ACTION_FIELDS)
+
+
+def _public_action_proposal(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    proposal = ActionRecord.model_validate(value)
+    if proposal.status.value != "awaiting_confirmation":
+        raise ValueError("completed action proposal is not awaiting confirmation")
+    return _public_action(proposal)
+
+
+def _stored_public_action_proposal(
+    service: Any,
+    value: Any,
+    principal: Principal,
+) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    advertised = ActionRecord.model_validate(value)
+    stored = service.store.get(advertised.action_id)
+    if (
+        stored is None
+        or stored != advertised
+        or stored.created_by_subject != principal.subject
+        or stored.owner_tenant != principal.tenant
+    ):
+        raise ValueError("completed action proposal does not match its owner or store")
+    return _public_action_proposal(stored)
+
+
+class OntologyActionFactory(Protocol):
+    def __call__(
+        self,
+        *,
+        settings: Settings,
+    ) -> OntologyActionServices | Awaitable[OntologyActionServices]: ...
+
+
+async def build_ontology_action_services(
+    factory: OntologyActionFactory,
+    *,
+    settings: Settings,
+) -> OntologyActionServices:
+    services = factory(settings=settings)
+    if inspect.isawaitable(services):
+        services = await services
+    if not isinstance(services, OntologyActionServices):
+        raise TypeError("ontology action factory returned an invalid service bundle")
+    if not all(
+        (
+            services.ontology_capability is not None,
+            services.action_service is not None,
+            callable(getattr(services.lifecycle, "probe", None)),
+            callable(getattr(services.lifecycle, "close", None)),
+        )
+    ):
+        raise ValueError("ontology action factory must fail closed")
+    return services
 
 
 def sse(event: str, data: dict) -> str:
@@ -46,19 +137,33 @@ async def lifespan(app: FastAPI):
             answerer=None,
             allowed_views=skill_registry.allowed_views(),
         )
-
+        audit_store = AuditStore("data/audit.sqlite")
+        ontology_actions = None
         try:
+            ontology_actions = await build_local_ontology_action_services(settings)
+            await ontology_actions.probe()
+            ontology_capability = ontology_actions.ontology_capability
+            action_service = ontology_actions.action_service
             app.state.runtime = AgentScopeRuntime(
                 model=chat_model,
                 cube_capability=cube_capability,
+                ontology_capability=ontology_capability,
+                action_service=action_service,
                 history_character_budget=settings.conversation_history_character_budget,
             )
             app.state.cube_capability = cube_capability
             app.state.cube_client = cube_client
-            app.state.audit = AuditStore("data/audit.sqlite")
+            app.state.ontology_capability = ontology_capability
+            app.state.action_service = action_service
+            app.state.ontology_action_services = ontology_actions
+            app.state.audit = audit_store
             yield
         finally:
-            await chat_model.aclose()
+            try:
+                if ontology_actions is not None:
+                    await ontology_actions.close()
+            finally:
+                await chat_model.aclose()
 
 
 app = FastAPI(title="Cube Data Agent", version="0.2.0", lifespan=lifespan)
@@ -83,24 +188,228 @@ async def healthz(request: Request):
 @app.get("/readyz")
 async def readyz(request: Request):
     capability = request.app.state.cube_capability
-    token = create_cube_token(capability.settings, Principal(role="admin", region=None))
+    dependencies = {
+        "cube": "ok",
+        "ontology": "ok",
+        "actions": "ok",
+    }
+    token = create_cube_token(
+        capability.settings,
+        Principal(
+            role="admin",
+            region=None,
+            subject="system:readiness",
+            tenant="system",
+        ),
+    )
     try:
         with capability.client.token_context(token):
             await capability.client.get_meta()
     except CubeClientError:
+        dependencies["cube"] = "unavailable"
+
+    services = getattr(request.app.state, "ontology_action_services", None)
+    if not isinstance(services, OntologyActionServices):
+        dependencies["ontology"] = "unavailable"
+        dependencies["actions"] = "unavailable"
+    else:
+        try:
+            await services.probe()
+        except Exception:
+            dependencies["ontology"] = "unavailable"
+            dependencies["actions"] = "unavailable"
+
+    if "unavailable" in dependencies.values():
         return JSONResponse(
             status_code=503,
             content={
                 "status": "not_ready",
-                "dependencies": {"cube": "unavailable"},
+                "dependencies": dependencies,
             },
         )
-    return {"status": "ready", "dependencies": {"cube": "ok"}}
+    return {"status": "ready", "dependencies": dependencies}
 
 
 @app.get("/config", include_in_schema=False)
 async def public_config():
     return {"max_question_length": MAX_QUESTION_LENGTH}
+
+
+def _action_service(request: Request):
+    service = getattr(request.app.state, "action_service", None)
+    if service is None:
+        raise HTTPException(status_code=503, detail="action service unavailable")
+    return service
+
+
+def _action_audit(request: Request):
+    audit = getattr(request.app.state, "audit", None)
+    if audit is None or not callable(getattr(audit, "record_action_transition", None)):
+        raise HTTPException(status_code=503, detail="audit service unavailable")
+    return audit
+
+
+def _verified_action_principal(request: Request, *, required_scope: str) -> Principal:
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not separator or not token.strip():
+        raise HTTPException(status_code=404, detail="action unavailable")
+    try:
+        principal = principal_from_request(request)
+    except Exception:
+        raise HTTPException(status_code=404, detail="action unavailable") from None
+    if (
+        not principal.subject
+        or principal.subject != principal.subject.strip()
+        or required_scope not in principal.scopes
+    ):
+        raise HTTPException(status_code=404, detail="action unavailable")
+    return principal
+
+
+def _get_action(service, action_id: str, principal: Principal) -> ActionRecord:
+    try:
+        return service.get(action_id, principal=principal)
+    except (ActionAccessError, MissingSubjectError):
+        raise HTTPException(status_code=404, detail="action unavailable") from None
+    except Exception:
+        raise HTTPException(status_code=500, detail="action request failed") from None
+
+
+def _raise_action_command_error(error: Exception) -> None:
+    if isinstance(error, (ActionAccessError, MissingSubjectError)):
+        raise HTTPException(status_code=404, detail="action unavailable") from None
+    if isinstance(error, (StaleActionVersionError, InvalidActionTransitionError)):
+        raise HTTPException(status_code=409, detail="action conflict") from None
+    raise HTTPException(status_code=500, detail="action request failed") from None
+
+
+def _project_action_transitions(
+    service,
+    audit,
+    *,
+    run_id: str,
+    action_id: str,
+) -> None:
+    for transition in service.store.list_unprojected_transitions(action_id):
+        try:
+            audit.record_action_transition(
+                transition_id=transition.transition_id,
+                run_id=run_id,
+                action_id=transition.action_id,
+                action_type=transition.action_type,
+                from_status=transition.from_status,
+                to_status=transition.to_status,
+                principal_subject=transition.principal_subject,
+                principal_tenant=transition.principal_tenant,
+                version=transition.version,
+            )
+            service.store.mark_transition_projected(transition.transition_id)
+        except Exception:
+            raise HTTPException(status_code=500, detail="action audit failed") from None
+
+
+@app.get("/actions/{action_id}")
+async def get_action(action_id: str, request: Request):
+    service = _action_service(request)
+    principal = _verified_action_principal(request, required_scope="action:read")
+    return _public_action(_get_action(service, action_id, principal))
+
+
+@app.post("/actions/{action_id}/confirm")
+async def confirm_action(
+    action_id: str,
+    body: ActionCommandRequest,
+    request: Request,
+    response: Response,
+):
+    service = _action_service(request)
+    principal = _verified_action_principal(request, required_scope="action:confirm")
+    audit = _action_audit(request)
+    _get_action(service, action_id, principal)
+    run_id = f"action_run_{uuid4().hex}"
+    try:
+        result = await service.confirm(
+            action_id,
+            principal=principal,
+            expected_version=body.expected_version,
+        )
+    except Exception as error:
+        _raise_action_command_error(error)
+    _project_action_transitions(
+        service,
+        audit,
+        run_id=run_id,
+        action_id=action_id,
+    )
+    response.headers["X-Run-ID"] = run_id
+    return {
+        "outcome": result.outcome,
+        "action": _public_action(result.action),
+    }
+
+
+@app.post("/actions/{action_id}/cancel")
+async def cancel_action(
+    action_id: str,
+    body: ActionCommandRequest,
+    request: Request,
+    response: Response,
+):
+    service = _action_service(request)
+    principal = _verified_action_principal(request, required_scope="action:cancel")
+    audit = _action_audit(request)
+    _get_action(service, action_id, principal)
+    run_id = f"action_run_{uuid4().hex}"
+    try:
+        action = service.cancel(
+            action_id,
+            principal=principal,
+            expected_version=body.expected_version,
+        )
+    except Exception as error:
+        _raise_action_command_error(error)
+    _project_action_transitions(
+        service,
+        audit,
+        run_id=run_id,
+        action_id=action_id,
+    )
+    response.headers["X-Run-ID"] = run_id
+    return _public_action(action)
+
+
+@app.post("/actions/{action_id}/reconcile")
+async def reconcile_action(
+    action_id: str,
+    body: ActionCommandRequest,
+    request: Request,
+    response: Response,
+):
+    service = _action_service(request)
+    principal = _verified_action_principal(request, required_scope="action:reconcile")
+    audit = _action_audit(request)
+    _get_action(service, action_id, principal)
+    run_id = f"action_run_{uuid4().hex}"
+    try:
+        result = await service.reconcile(
+            action_id,
+            principal=principal,
+            expected_version=body.expected_version,
+        )
+    except Exception as error:
+        _raise_action_command_error(error)
+    _project_action_transitions(
+        service,
+        audit,
+        run_id=run_id,
+        action_id=action_id,
+    )
+    response.headers["X-Run-ID"] = run_id
+    return {
+        "outcome": result.outcome,
+        "action": _public_action(result.action),
+    }
 
 
 _TRACE_TITLES = {
@@ -171,6 +480,8 @@ def _record_completed_audit(
     thread_id: str,
     started: float,
     final_state: dict[str, Any],
+    principal: Principal,
+    answer_card: AnswerCard,
 ) -> None:
     evidence = final_state.get("evidence")
     evidence = evidence if isinstance(evidence, dict) else {}
@@ -188,6 +499,12 @@ def _record_completed_audit(
     pack_row_count = getattr(pack, "row_count", None)
     if isinstance(pack, dict):
         pack_row_count = pack.get("row_count")
+    action_proposal = final_state.get("action_proposal")
+    action_ids = (
+        [str(action_proposal["action_id"])]
+        if isinstance(action_proposal, dict) and action_proposal.get("action_id")
+        else []
+    )
     request.app.state.audit.record(
         run_id=run_id,
         thread_id=thread_id,
@@ -202,6 +519,15 @@ def _record_completed_audit(
         model_version=request.app.state.cube_capability.model_version,
         latency_ms=round((time.perf_counter() - started) * 1000),
         result_row_count=evidence.get("row_count", pack_row_count),
+        principal_subject=principal.subject,
+        principal_tenant=principal.tenant,
+        ontology_evidence_refs=[
+            item.canonical_id
+            for item in answer_card.evidence
+            if item.kind not in {"cube_query", "cube_row"}
+        ],
+        claim_ids=[item.id for item in answer_card.claims],
+        action_ids=action_ids,
         error_code=None,
     )
 
@@ -213,6 +539,7 @@ def _record_failed_audit(
     thread_id: str,
     started: float,
     error_code: str,
+    principal: Principal | None = None,
 ) -> None:
     try:
         request.app.state.audit.record(
@@ -223,6 +550,8 @@ def _record_failed_audit(
             model_version=request.app.state.cube_capability.model_version,
             latency_ms=round((time.perf_counter() - started) * 1000),
             result_row_count=None,
+            principal_subject=principal.subject if principal else None,
+            principal_tenant=principal.tenant if principal else None,
             error_code=error_code,
         )
     except Exception:
@@ -240,9 +569,16 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
         emitted_visualizations: set[str] = set()
         emitted_trace: set[str] = set()
         streamed_text = False
+        principal: Principal | None = None
         try:
             principal = principal_from_request(request)
-            principal_data = {"role": principal.role, "region": principal.region}
+            principal_data = {
+                "role": principal.role,
+                "region": principal.region,
+                "subject": principal.subject,
+                "tenant": principal.tenant,
+                "scopes": sorted(principal.scopes),
+            }
             async for event in runtime.run_turn(
                 body.question,
                 thread_id,
@@ -279,12 +615,35 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                         thread_id=thread_id,
                         started=started,
                         error_code=str(event.payload.get("code") or "AGENT_ERROR"),
+                        principal=principal,
                     )
                     yield event_to_sse(event, run_id=run_id, thread_id=thread_id)
                     return
                 if event.kind == "completed":
                     final_state = event.payload
-                    answer_card = AnswerCard.from_state(final_state)
+                    raw_action_proposal = final_state.get("action_proposal")
+                    action_service = (
+                        _action_service(request)
+                        if raw_action_proposal is not None
+                        else None
+                    )
+                    action_proposal = _stored_public_action_proposal(
+                        action_service,
+                        raw_action_proposal,
+                        principal,
+                    )
+                    if action_proposal is not None:
+                        action_id = action_proposal["action_id"]
+                        _project_action_transitions(
+                            action_service,
+                            _action_audit(request),
+                            run_id=run_id,
+                            action_id=action_id,
+                        )
+                    answer_card = AnswerCard.from_state(
+                        final_state,
+                        source_namespace=run_id,
+                    )
                     for step in answer_card.trace:
                         if step.id in emitted_trace:
                             continue
@@ -312,6 +671,8 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                         thread_id=thread_id,
                         started=started,
                         final_state=final_state,
+                        principal=principal,
+                        answer_card=answer_card,
                     )
                     yield event_to_sse(
                         RuntimeEvent(
@@ -324,6 +685,11 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                                     final_state.get("needs_clarification")
                                 ),
                                 "answer_card": answer_card.model_dump(mode="json"),
+                                **(
+                                    {"action_proposal": action_proposal}
+                                    if action_proposal is not None
+                                    else {}
+                                ),
                             },
                         ),
                         run_id=run_id,
@@ -338,6 +704,7 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                 thread_id=thread_id,
                 started=started,
                 error_code="AGENT_ERROR",
+                principal=principal,
             )
             yield event_to_sse(
                 RuntimeEvent(

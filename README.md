@@ -1,100 +1,68 @@
 # Cube Data Agent POC
 
-Python + AgentScope + DeepSeek Flash + Cube + PostgreSQL。
+这是一个 **AgentScope + Cube + PostgreSQL Palantir-style Local Ontology POC**。
 
-这是一个 **AgentScope ReAct Agent + Cube 语义层的数据分析 POC**。用户只有一个对话入口：Agent 可以直接回答普通问题；遇到企业数据问题时，自主调用 `query_cube_data`。系统不再维护独立的 LLM Skill Router。
+用户只有一个对话入口。AgentScope ReActAgent 可以直接回答普通问题，也可以自主调用团队工具。Cube 是分析指标和数字的唯一入口；Local Ontology 管理业务对象、关系、事件、Cube Binding 和受控 Action。模型不生成 SQL，普通问答也不会被强制路由到 Cube。
 
-## 一张图看懂
+## 架构
 
-[打开可交互架构图](docs/assets/agentscope-react-tool-architecture.html)
-
-![AgentScope ReAct + Cube 架构](docs/assets/agentscope-react-tool-architecture.visual-check.1440x900.light.png)
-
-```text
-用户 → FastAPI / SSE → AgentScope ReActAgent
-                           ├─ 不调用工具 → 普通回答
-                           └─ query_cube_data
-                                  ↓
-                         Cube Semantic Model
-                                  ↓
-                    语义解析 → Skill Recipe → Validator
-                                  ↓
-                         Cube API → PostgreSQL
-                                  ↓
-                  EvidencePack → Agent 最终回答
-                                  ↓
-                 文字 + 图表/表格 + 来源 + 执行轨迹
+```mermaid
+flowchart LR
+    U["User"] --> API["FastAPI SSE"]
+    API --> AG["AgentScope ReActAgent"]
+    AG --> CHAT["Direct answer"]
+    AG --> TK["Team Toolkit"]
+    TK --> CUBE["Cube Semantic Layer"]
+    TK --> ONT["Local Ontology"]
+    CUBE --> FACTS["PostgreSQL analytics"]
+    ONT --> OBJECTS["PostgreSQL ontology"]
+    CUBE --> HYBRID["Hybrid Evidence"]
+    ONT --> HYBRID
+    HYBRID --> ANSWER["AnswerCard"]
+    HYBRID --> PROPOSAL["Action proposal"]
+    PROPOSAL --> CONFIRM["Signed JWT confirmation"]
+    CONFIRM --> ONT
 ```
 
-| 组件 | 职责 |
+| 组件 | 唯一职责 |
 |---|---|
-| ReActAgent | 结合对话上下文判断直接回答还是调用工具，并生成最终回答 |
-| AgentScope Toolkit | 向 Agent 暴露受控能力；当前注册 `query_cube_data` |
-| Cube Workflow | 将数据问题编译成受治理的 Cube 查询并执行确定性分析 |
-| Cube Semantic Model | 定义指标、维度、别名、口径和 `ai_context` |
-| PostgreSQL | 保存销售、库存等业务事实数据 |
-| EvidencePack | 保存 Query、原始结果和确定性计算结果，支持基础回放 |
-| AnswerCard | 为网页组织文字、图表/表格、来源和执行轨迹 |
+| AgentScope ReActAgent | 结合会话上下文决定直接回答或调用工具，并流式生成最终回答 |
+| Team Toolkit | 注册 Cube、Ontology、Hybrid Evidence 和 Action Proposal 工具 |
+| Cube Semantic Layer | 定义指标、维度、口径、权限和查询约束，生成受治理的 Cube Query |
+| Local Ontology | 保存对象、关系、事件、Binding、认证指标引用和已确认的业务动作 |
+| Hybrid Evidence | 校验时间、Binding、Cube 行和 Ontology 证据之间的引用关系 |
+| ActionService | 保存建议状态；只有独立 HTTP 命令可以确认、取消或对账 |
+| AnswerCard | 组织结论、图表或表格、可点击来源和默认折叠的执行轨迹 |
 
-核心边界：**Agent 负责决策和表达；企业数据只能通过 `query_cube_data → Cube` 访问，模型不生成 SQL，也不能绕过 Validator。**
+Local Ontology 只访问 `ontology` schema。专用 `ontology_app` 角色不是 owner、superuser 或 `BYPASSRLS`，并被禁止读取 `analytics`。Cube 仍是销售额、库存等分析数字的唯一权威。
 
-## 两种请求
-
-普通问题不调用任何工具，ReActAgent 直接流式回答：
+## 对话路径
 
 ```text
-用户：帮我写一封请假邮件
-Agent：直接回答
+普通问题
+  -> ReActAgent 直接流式回答
+
+数据问题
+  -> query_cube_data
+  -> Semantic Model -> Skill Recipe -> Validator -> Cube -> EvidencePack
+  -> 依据证据回答
+
+业务对象问题
+  -> ontology_search / ontology_context / ontology_events
+  -> PostgreSQL RLS 过滤后的对象、关系和事件
+
+联合分析
+  -> Cube Evidence + Ontology Evidence + Dimension Binding
+  -> finalize_hybrid_analysis
+  -> Fact / Association / Hypothesis / Recommendation
+
+业务动作
+  -> Agent 只生成 campaign_review 建议
+  -> 用户通过签名 JWT 调用确认接口
+  -> Local Ontology 幂等写入 campaign_review
 ```
 
-数据问题由 Agent 发起 Tool Call。Cube 返回证据后，Agent 基于证据生成最终回答：
-
-```text
-用户：按区域查询 2026 年 7 月销售额
-Agent：call query_cube_data
-工具：Semantic Model → Skill Recipe → Validator → Cube → EvidencePack
-Agent：依据 EvidencePack 回答
-```
-
-`销售额`、`区域` 等业务词来自 Cube 模型的 `ai_context`，不是 Python 里的字段名匹配：
-
-```yaml
-ai_context:
-  definition: 已支付订单的成交金额，不含退款
-  use_when: [用户询问订单成交金额]
-  caveats: [不包含未完成订单]
-```
-
-这里不是只把 `ai_context` 塞进提示词：
-
-| 层级 | 当前作用 |
-|---|---|
-| Cube 指标 SQL / filters | 定义真实计算公式和强制业务过滤，是指标口径的硬事实 |
-| `definition`、`formula`、`use_when`、`do_not_use_when`、`caveats` | 帮助 Planner 选择正确业务对象，关键说明随 EvidencePack 返回供来源核查 |
-| `required_time_range`、`allowed_granularities`、`forbidden_dimensions`、成员 `agent_policy.selectable` | 由 Validator 硬校验，模型无法绕过 |
-| `supported_intents`、默认指标和默认时间维度 | 启动 Cube Workflow 时与 Skill Recipe 对账，不一致直接失败 |
-
-因此 Cube Data Model 是计算口径来源，`ai_context` 是面向 Agent 的语义与治理补充。提示信息负责理解，关键规则进入确定性校验；来源详情会带上指标定义、限制、注意事项，以及 Cube 返回的模型版本（如果提供）。
-
-相关实现：[Cube 销售模型](cube/model/sales.yml)、[语义索引](app/cube/catalog.py)、[查询校验器](app/cube/query.py)、[Cube 工作流](app/cube/workflow.py)。
-
-## 多轮上下文
-
-相同 `thread_id` 与相同请求身份（`role` + `region`）会保存：
-
-- 用户消息和 Agent 最终回答；
-- Cube 已确认的结构化语义上下文，例如指标、维度和时间范围。
-
-不会保存 Agent 内部思考、工具协议消息、原始 EvidencePack 或图表载荷。数据追问同时利用对话历史和结构化语义：
-
-```text
-第 1 轮：按区域查询 2026 年 7 月销售额
-第 2 轮：华南的数据是怎么来的？
-```
-
-不同身份即使复用同一个 `thread_id` 也不会共享历史。发送“重置”“重新开始”或“清空上下文”只会清除当前身份在该 `thread_id` 下的对话和语义上下文；已在执行的旧请求也不能把被清除的历史写回来。
-
-SQLite 会保留完整的用户问题和 Agent 最终回答，但每轮只把最近的完整问答轮次送入模型，默认字符预算为 `8000`，可通过 `CONVERSATION_HISTORY_CHARACTER_BUDGET` 调整；超过预算的消息不会被截断，而是整轮移出模型上下文。单次用户问题最多 2000 个字符。字符预算是本项目的确定性保护上限，不等同于模型 Token 数；模型本身的总上下文窗口仍取决于 `.env` 中配置的模型与服务端。
+联合分析可以证明数字事实、时间重叠和业务关联，但不会把相关性写成已证实因果。Fact 和 Association 不接受模型自由文本，而是由 `fact_kind`、`relationship_kind` 和证据引用确定性生成；Hypothesis 与 Recommendation 始终分别显示为“待确认假设”和“建议”。EvidencePack 支持 Query、Result 和确定性计算回放；Hybrid Evidence 支持 Claim 到 Cube 行、对象和事件的引用，但不等同于自然语言逐句 Provenance，也不会公开模型私有思维链。
 
 ## 网页输出
 
@@ -102,73 +70,124 @@ SQLite 会保留完整的用户问题和 Agent 最终回答，但每轮只把最
 
 ![普通对话](docs/assets/readme-general-chat-example.png)
 
-数据结果会合并成一个回答块：上方是结论，下方在支持时提供图表/原始表格切换。数字和表格行可打开对应 Query、筛选条件及原始结果；执行轨迹默认折叠。普通回答只显示流式文字，不生成空图表。
+数据回答在同一个 AI 消息块中展示结论和一个可切换的数据区域。只有数据形状支持时才显示柱状图、折线图或饼图；原始表格始终可核查。数字、表格行和 Claim 可以打开对应 Query、口径、筛选条件和对象或事件来源。执行轨迹默认折叠。普通回答只显示流式文字。
 
-## SSE 接口
+## SSE 与会话
 
 `POST /threads/{thread_id}/messages` 返回 `text/event-stream`：
 
-| 事件 | 说明 |
+| 事件 | 内容 |
 |---|---|
 | `status` | 当前阶段的人类可读状态 |
-| `trace` | Agent、工具及数据工作流轨迹 |
-| `text_delta` | 模型 Token/文本块增量 |
-| `evidence` | 可回放的数据来源 |
-| `visualization` | 图表定义 |
-| `completed` | 最终答案、是否仍需澄清、结构化上下文和 AnswerCard |
+| `trace` | Agent、工具和数据工作流步骤，不含私有思维链 |
+| `text_delta` | 模型 Token 或文本块增量 |
+| `evidence` | 可回放来源 |
+| `visualization` | 前端可用的图表定义 |
+| `completed` | 最终答案、结构化上下文、AnswerCard 和可选 Action Proposal |
 | `failed` | 脱敏错误码与提示，并终止本轮 |
 
-前端只依赖上述公开事件，不依赖 AgentScope 内部消息格式，也不会展示模型私有思维链。
+相同 `thread_id` 和相同身份会保存用户问题、Agent 最终回答及已确认的结构化语义上下文。不会保存私有思维、工具协议消息和原始图表载荷。默认每轮向模型恢复最近的完整问答，字符预算为 `8000`；单次用户问题最多 `2000` 个字符。不同 tenant、subject、role 或 region 不共享历史。
+
+## 身份、权限与 Action
+
+- 开发环境允许用 `x-role`、`x-region`、`x-subject` 和 `x-tenant` 模拟普通对话身份。
+- Action 读取和命令始终要求签名 Bearer JWT；Token 必须包含稳定 `sub`、`tenant`、角色和相应 scope。
+- `GET /actions/{id}` 需要 `action:read`。
+- `POST /actions/{id}/confirm` 需要 `action:confirm` 和当前 `expected_version`。
+- `POST /actions/{id}/cancel` 需要 `action:cancel`。
+- `POST /actions/{id}/reconcile` 需要 `action:reconcile`。
+- Tenant、创建者身份、乐观版本和 PostgreSQL 幂等键共同约束 Action；Agent 没有确认工具。
+
+这里的 HS256 JWT 是 POC 身份边界，不包含企业 OIDC 登录、密钥轮换或 IdP 集成。网页 Token 只保存在当前页面内存，刷新后丢失。
 
 ## 本地运行
 
 ```bash
 conda activate xxt
 python -m pip install -e '.[dev]'
+cp .env.example .env
+# 在本地 .env 填写 DEEPSEEK_API_KEY，不要提交密钥
 docker compose up -d
-pytest -q
-ruff check .
-node --check app/static/app.js
-python -m app.cli smoke
-uvicorn app.api:app --reload
+uvicorn app.api:app --host 127.0.0.1 --port 8000
 ```
 
-真实 AgentScope 路由评测默认不随单测调用外部模型，需要显式执行。当前评测集包含 32 个普通问答、企业数据、提示注入和多轮追问样本：
+首次创建 PostgreSQL volume 时，Compose 会自动执行两个初始化脚本。已有 volume 不会重新执行新增脚本，需要显式应用幂等迁移；应用会要求 Local Ontology schema v2，缺少完整约束的旧 volume 不会通过 readiness：
 
 ```bash
-RUN_LIVE_LLM_EVALS=1 pytest -q tests/evals/test_agentscope_routing_live.py
+docker compose exec -T postgres psql -U analytics -d analytics < data/local_ontology.sql
 ```
 
-打开 <http://localhost:8000/>。数据问答需要 Cube/PostgreSQL；所有模型回答需要有效的 DeepSeek 配置。密钥只放在本地 `.env`，不要提交；新环境可复制 `.env.example`。
+服务地址：Web/API `localhost:8000`、Cube API `localhost:4000`、PostgreSQL `localhost:5432`。`GET /healthz` 只表示进程存活；`GET /readyz` 会真实探测 Cube 和 Local Ontology，任何一项失败都返回 HTTP 503。
 
-Compose 默认使用固定的 ARM64 CubeStore 镜像；x86_64 环境按 `.env.example` 设置 `CUBESTORE_IMAGE`。这是因为 CubeStore 上游当前没有同时包含 AMD64 与 ARM64 的单一版本清单。Cube、CubeStore 和 PostgreSQL 均使用不可变 digest，避免 `latest` 漂移。
+`.env.example` 和 Compose 中的数据库密码只用于本机演示，PostgreSQL 与 Cube 端口只绑定 `127.0.0.1`。业务事件日期按 `Asia/Shanghai` 解释。实际部署必须使用 secret manager 和正式 migration。ActionStore、AuditStore 和 SessionStore 当前仍是 SQLite，不适合作为多进程或多副本生产存储。
 
-| 服务 | 地址 |
+## 验收
+
+离线测试、静态检查和锁文件检查：
+
+```bash
+conda run -n xxt pytest -q
+conda run -n xxt ruff check .
+conda run -n xxt python -m compileall -q app tests
+node --check app/static/app.js
+node tests/static_app_action_test.mjs
+uv lock --check
+docker compose config --quiet
+```
+
+真实 PostgreSQL、Cube、ASGI/SSE 和受控 Action 垂直切片：
+
+```bash
+RUN_LOCAL_ONTOLOGY_EVALS=1 conda run -n xxt pytest -q \
+  tests/test_postgres_ontology_gateway.py \
+  tests/test_ontology_runtime.py \
+  tests/test_api.py \
+  tests/test_local_ontology_verification.py \
+  tests/evals/test_local_ontology_vertical.py \
+  tests/evals/test_l5_vertical_slice.py \
+  tests/evals/test_l5_http_flow.py \
+  tests/contracts/test_cube_frozen_contract.py
+```
+
+真实 DeepSeek 自主联合分析单独评估，不和确定性验收混在一起：
+
+```bash
+RUN_LIVE_LLM_EVALS=1 RUN_LOCAL_ONTOLOGY_EVALS=1 \
+  conda run -n xxt pytest -q -rx tests/evals/test_local_ontology_live_llm.py
+```
+
+本轮实测结果（2026-08-30）：
+
+| 证据层级 | 结果 |
 |---|---|
-| Web / API | `localhost:8000` |
-| Cube API | `localhost:4000` |
-| PostgreSQL | `localhost:5432` |
+| 默认离线套件 | `317 passed, 50 skipped` |
+| 真实 PostgreSQL/Cube/ASGI-SSE focused 套件 | `56 passed` |
+| Ruff、compileall、JS 语法与前端行为测试 | 通过 |
+| lock、Compose、冻结路径、diff 与密钥扫描 | 通过 |
+| 标准 uvicorn `/readyz` | HTTP 200；Cube、Ontology、Actions 均为 `ok` |
+| 真实 DeepSeek 自主 Hybrid | `1 failed`，能力仍为 `evidence_incomplete` |
 
-`GET /healthz` 只检查应用进程存活；`GET /readyz` 会实际读取 Cube 元数据，Cube 不可用时返回 `503`。GitHub Actions 只运行不依赖外部模型和容器的离线测试与 Ruff，真实 DeepSeek 路由和 Cube 端到端测试仍需显式执行。
+本轮真实 DeepSeek 调用了 Cube 和 Local Ontology，也没有发起 Action，但 Cube Query 和 Hybrid Evidence 都出现了失败步骤，最终终止为 `TOOL_CONTRACT_INPUT`。测试不会再把 Cube、Schema 或内部 Validator 回归归类为预期 XFAIL，因此本轮结果如实记为失败。真实模型自主 Hybrid 完成仍是 `evidence_incomplete`；确定性 PostgreSQL/Cube/lifespan/HTTP-SSE 证据不能升级成该能力已经完成。
+
+GitHub Actions 只执行 locked install、默认离线 pytest 和 Ruff；它不启动真实容器，也不调用外部模型。
 
 ## 代码阅读顺序
 
-1. [app/api.py](app/api.py)：HTTP 请求如何进入运行时并转成 SSE。
-2. [app/agent/agentscope_runtime.py](app/agent/agentscope_runtime.py)：ReActAgent、Toolkit、流式输出和最终状态。
-3. [app/agent/session_store.py](app/agent/session_store.py)：对话和结构化语义上下文如何保存。
-4. [app/cube/capability.py](app/cube/capability.py)：`query_cube_data` 如何进入 Cube 能力。
-5. [app/cube/workflow.py](app/cube/workflow.py)：语义解析、业务 Skill、查询校验、执行和分析。
-6. [app/presentation.py](app/presentation.py)：EvidencePack 如何变成网页结果。
-7. [app/static/app.js](app/static/app.js)：前端如何消费流式事件。
+1. [app/api.py](app/api.py)：应用生命周期、SSE、readiness 和 Action API。
+2. [app/agent/agentscope_runtime.py](app/agent/agentscope_runtime.py)：ReActAgent、Toolkit 和流式终态。
+3. [app/agent/toolkit_factory.py](app/agent/toolkit_factory.py)：团队工具注册。
+4. [app/cube/workflow.py](app/cube/workflow.py)：Cube 语义查询和确定性分析。
+5. [app/infrastructure/postgres_ontology_gateway.py](app/infrastructure/postgres_ontology_gateway.py)：唯一 Local Ontology 数据库适配器。
+6. [app/ontology/runtime.py](app/ontology/runtime.py)：Local Ontology、Capability 和 ActionService 装配。
+7. [app/evidence/composer.py](app/evidence/composer.py)：Hybrid Evidence 和 Claim 校验。
+8. [app/actions/service.py](app/actions/service.py)：显式确认、幂等和状态机。
 
-## 当前能力边界
+## 能力边界
 
-- 销售域支持指标查询、趋势、拆分、期间对比和根因分析；库存域当前只支持期末快照查询与拆分，按所选期间的期末日计算，不会累计每日快照。库存趋势需要“每个时间桶取最后快照”的独立口径，当前明确不开放。根因分析会将完整选择期间与紧邻的等长日历期间对比，但本项目并不是任意数据库问答。
-- Cube 是当前唯一企业数据入口；普通问答不调用 Cube。
-- Cube Workflow 内的业务 Skill 是受控分析 Recipe，不是顶层对话 Router。
-- 新团队能力应注册为 AgentScope Tool；复杂能力可以封装为专用 Agent 后再以 Tool/Handoff 接入。
-- EvidencePack 提供 Query、Result 和计算结果的基础回放，不是逐句 Claim/Decision Provenance。
-- `x-role` / `x-region` 是开发和演示护栏，不是正式 OIDC/JWT 认证。
-- AgentScope 的内部工具协议不会直接暴露给前端；公开 SSE 仍是 POC 协议。
+- 销售域支持指标查询、趋势、拆分、期间对比和根因分析；库存域当前支持期末快照查询与拆分，不开放需要独立口径的库存趋势。
+- Cube Data Model 的 SQL、filters 和 Validator 才是硬口径；`ai_context` 帮助模型选择指标和理解限制，不能替代确定性规则。
+- Local Ontology 当前覆盖 Region、ProductCategory、Campaign、关系、事件、Binding、Metric Reference 和 `campaign_review`，不是通用企业本体平台。
+- Cube Workflow 中的业务 Skill 是受控分析 Recipe，不是顶层对话 Router；其他团队能力应注册为 AgentScope Tool。
+- 公共 SSE 是 POC 协议；正式对外版本化、分布式持久化、完整认证、监控和高可用不在当前实现内。
 
-当前设计说明：[AgentScope ReAct Tool Architecture](docs/superpowers/specs/2026-08-29-agentscope-react-tool-design.md)。
+当前设计说明：[Local Ontology Design](docs/superpowers/specs/2026-08-30-local-ontology-design.md)。

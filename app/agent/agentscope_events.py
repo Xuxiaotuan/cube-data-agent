@@ -21,6 +21,7 @@ _PUBLIC_FIELDS: Final[dict[str, tuple[str, ...]]] = {
         "semantic_context",
         "needs_clarification",
         "answer_card",
+        "action_proposal",
     ),
     "failed": ("code", "message"),
 }

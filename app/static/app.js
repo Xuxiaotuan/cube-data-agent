@@ -12,8 +12,21 @@ backdrop.addEventListener("click", closeDrawer);
 
 let threadId = `web-${crypto.randomUUID()}`;
 let sourceIndex = {};
-let pendingCard = { text: "", metrics: [], visualizations: [], evidence: [] };
+let pendingCard = { text: "", metrics: [], visualizations: [], evidence: [], claims: [] };
 let liveResult = null;
+let bearerToken = "";
+
+function setCubeDataAgentBearerToken(token) {
+  bearerToken = typeof token === "string" ? token.trim() : "";
+}
+
+globalThis.setCubeDataAgentBearerToken = setCubeDataAgentBearerToken;
+
+function jsonRequestHeaders() {
+  const headers = { "Content-Type": "application/json" };
+  if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+  return headers;
+}
 
 function updateQuestionCounter() {
   const length = question.value.length;
@@ -150,6 +163,86 @@ function renderTrace(steps) {
   details.appendChild(list); return details;
 }
 
+function renderClaims(claims) {
+  if (!claims?.length) return null;
+  const labels = { fact: "事实", association: "关联", hypothesis: "假设", recommendation: "建议" };
+  const section = document.createElement("section"); section.className = "claim-list";
+  claims.forEach((claim) => {
+    const item = document.createElement("article"); item.className = `claim claim-${claim.type}`;
+    const header = document.createElement("div"); header.className = "claim-header";
+    const badge = document.createElement("span"); badge.className = "claim-badge"; badge.textContent = labels[claim.type] || claim.type;
+    header.appendChild(badge);
+    if (claim.requires_confirmation) { const pending = document.createElement("small"); pending.textContent = "需业务确认"; header.appendChild(pending); }
+    item.appendChild(header);
+    const text = document.createElement("p"); text.textContent = claim.display_text; item.appendChild(text);
+    if (claim.source_refs?.length) {
+      const sources = document.createElement("div"); sources.className = "claim-sources";
+      claim.source_refs.forEach((sourceRef, index) => {
+        const button = document.createElement("button"); button.className = "source-link";
+        button.textContent = `来源 ${index + 1}`; button.addEventListener("click", () => openSource(sourceRef)); sources.appendChild(button);
+      });
+      item.appendChild(sources);
+    }
+    section.appendChild(item);
+  });
+  return section;
+}
+
+const actionStatusLabels = {
+  awaiting_confirmation: "等待确认",
+  approved: "已确认",
+  executing: "执行中",
+  succeeded: "已完成",
+  failed: "执行失败",
+  cancelled: "已取消",
+};
+
+async function requestActionCommand(proposal, command) {
+  if (!bearerToken) throw new Error("请先登录后再确认或取消此动作。");
+  const response = await fetch(`/actions/${encodeURIComponent(proposal.action_id)}/${command}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: jsonRequestHeaders(),
+    body: JSON.stringify({ expected_version: proposal.version }),
+  });
+  if (!response.ok) throw new Error(`操作失败（${response.status}）`);
+  const payload = await response.json();
+  return payload.action || payload;
+}
+
+function renderActionProposal(proposal) {
+  if (!proposal) return null;
+  const section = document.createElement("section"); section.className = "claim-list";
+  const item = document.createElement("article"); item.className = "claim claim-recommendation action-proposal"; section.appendChild(item);
+  const header = document.createElement("div"); header.className = "claim-header"; item.appendChild(header);
+  const badge = document.createElement("span"); badge.className = "claim-badge"; badge.textContent = "待执行动作"; header.appendChild(badge);
+  const status = document.createElement("small"); status.textContent = actionStatusLabels[proposal.status] || proposal.status; header.appendChild(status);
+  const reason = document.createElement("p"); reason.textContent = proposal.reason || "活动复核"; item.appendChild(reason);
+  const details = document.createElement("small"); details.textContent = `活动 ${proposal.campaign_id} · 动作 ${proposal.action_id} · 版本 ${proposal.version}`; item.appendChild(details);
+  if (proposal.status !== "awaiting_confirmation") return section;
+
+  const controls = document.createElement("div"); controls.className = "claim-sources"; item.appendChild(controls);
+  [
+    ["confirm", "确认执行"],
+    ["cancel", "取消"],
+  ].forEach(([command, label]) => {
+    const button = document.createElement("button"); button.type = "button"; button.className = "source-link"; button.textContent = label;
+    button.addEventListener("click", async () => {
+      [...controls.children].forEach((control) => { control.disabled = true; });
+      status.textContent = "处理中";
+      try {
+        const action = await requestActionCommand(proposal, command);
+        section.replaceWith(renderActionProposal({ ...proposal, ...action }));
+      } catch (error) {
+        status.textContent = error.message;
+        [...controls.children].forEach((control) => { control.disabled = false; });
+      }
+    });
+    controls.appendChild(button);
+  });
+  return section;
+}
+
 function buildCard(card) {
   Object.assign(sourceIndex, Object.fromEntries((card.evidence || []).map((item) => [item.id, item])));
   const response = document.createElement("article"); response.className = "assistant-response";
@@ -167,6 +260,8 @@ function buildCard(card) {
     metrics.appendChild(button);
   });
   if (card.text) { const text = document.createElement("div"); text.className = "answer-copy"; const hasDataView = (card.visualizations || []).length || (card.tables || []).length; const markdown = hasDataView ? renderConclusionMarkdown(card.text) : renderMarkdown(card.text); if (hasDataView) appendDataConclusion(markdown, card); text.appendChild(markdown); analysis.appendChild(text); }
+  const claims = renderClaims(card.claims); if (claims) analysis.appendChild(claims);
+  const actionProposal = renderActionProposal(card.action_proposal); if (actionProposal) analysis.appendChild(actionProposal);
   if (card.metrics?.length) analysis.appendChild(metrics);
   const tablesBySource = Object.fromEntries((card.tables || []).map((spec) => [spec.source_refs[0], spec]));
   const renderedTables = new Set();
@@ -283,9 +378,9 @@ async function consumeSse(response, handlers) {
 composer.addEventListener("submit", async (event) => {
   event.preventDefault(); const value = question.value.trim(); if (!value) return;
   addMessage(value, "user"); question.value = ""; updateQuestionCounter(); composer.querySelector("button").disabled = true;
-  const statuses = []; let card; pendingCard = { text: "", metrics: [], visualizations: [], tables: [], evidence: [], trace: [] }; liveResult = null;
+  const statuses = []; let card; pendingCard = { text: "", metrics: [], visualizations: [], tables: [], evidence: [], claims: [], trace: [] }; liveResult = null;
   try {
-    const response = await fetch(`/threads/${threadId}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: value }) });
+    const response = await fetch(`/threads/${threadId}/messages`, { method: "POST", headers: jsonRequestHeaders(), body: JSON.stringify({ question: value }) });
     if (!response.ok) throw new Error(`请求失败：${response.status}`);
     await consumeSse(response, {
       status: (payload) => { statuses.push(addStatus(payload.message)); },
@@ -293,7 +388,7 @@ composer.addEventListener("submit", async (event) => {
       evidence: (payload) => { pendingCard.evidence.push(payload.evidence); renderLiveCard(); },
       visualization: (payload) => { pendingCard.visualizations.push(payload.visualization); renderLiveCard(); },
       text_delta: (payload) => { pendingCard.text = `${pendingCard.text}${payload.text || ""}`; renderLiveCard(); },
-      completed: (payload) => { card = payload.answer_card; },
+      completed: (payload) => { card = { ...payload.answer_card, action_proposal: payload.action_proposal }; },
       failed: (payload) => { addMessage(payload.message || "请求失败", "assistant"); },
       clarification: (payload) => { addMessage(payload.answer || "请补充更多信息", "assistant"); },
     });

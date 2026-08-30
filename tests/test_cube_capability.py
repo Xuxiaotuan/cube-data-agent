@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.cube.capability import CubeCapability
+from app.auth import Principal
 
 
 class FakeCubeClient:
@@ -61,7 +62,7 @@ async def test_cube_capability_loads_metadata_only_when_invoked(monkeypatch):
     assert client.meta_calls == 0
     result = await capability.invoke(
         {"question": "q"},
-        SimpleNamespace(role="admin", region=None),
+        Principal(role="admin", region=None),
     )
 
     assert result == {"answer": "ok", "evidence_pack": {"row_count": 1}}

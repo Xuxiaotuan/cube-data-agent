@@ -1,4 +1,5 @@
 import sqlite3
+import json
 
 from app.audit import AuditStore
 
@@ -59,3 +60,89 @@ def test_audit_store_does_not_count_non_cube_run_as_query(tmp_path):
             ("run-chat",),
         ).fetchone()
     assert row == (0, "[]")
+
+
+def test_audit_store_records_principal_and_hybrid_reference_ids(tmp_path):
+    path = tmp_path / "audit.sqlite"
+    store = AuditStore(path)
+
+    store.record(
+        run_id="run-hybrid",
+        thread_id="thread-1",
+        query={"measures": ["sales.net_revenue"]},
+        skill="sales_analytics",
+        model_version="v1",
+        latency_ms=12,
+        result_row_count=1,
+        principal_subject="user-42",
+        principal_tenant="tenant-a",
+        ontology_evidence_refs=["ontology:event:event-1"],
+        claim_ids=["claim:association:1", "claim:recommendation:1"],
+        action_ids=["action:review-1"],
+    )
+
+    with sqlite3.connect(path) as conn:
+        row = conn.execute(
+            """
+            SELECT principal_subject, principal_tenant,
+                   ontology_evidence_refs_json, claim_ids_json, action_ids_json
+            FROM query_audit WHERE run_id = ?
+            """,
+            ("run-hybrid",),
+        ).fetchone()
+
+    assert row[:2] == ("user-42", "tenant-a")
+    assert json.loads(row[2]) == ["ontology:event:event-1"]
+    assert json.loads(row[3]) == ["claim:association:1", "claim:recommendation:1"]
+    assert json.loads(row[4]) == ["action:review-1"]
+
+
+def test_audit_store_appends_redacted_action_state_transition(tmp_path):
+    path = tmp_path / "audit.sqlite"
+    store = AuditStore(path)
+
+    store.record_action_transition(
+        transition_id="transition-1",
+        run_id="action-run-1",
+        action_id="action-1",
+        action_type="campaign_review",
+        from_status="awaiting_confirmation",
+        to_status="executing",
+        principal_subject="user-42",
+        principal_tenant="tenant-1",
+        version=2,
+    )
+    store.record_action_transition(
+        transition_id="transition-1",
+        run_id="action-run-retry",
+        action_id="action-1",
+        action_type="campaign_review",
+        from_status="awaiting_confirmation",
+        to_status="executing",
+        principal_subject="user-42",
+        principal_tenant="tenant-1",
+        version=2,
+    )
+
+    with sqlite3.connect(path) as conn:
+        events = conn.execute(
+            """
+            SELECT event_type, payload_json, previous_hash
+            FROM run_event WHERE event_type = 'action_state_changed'
+            """,
+        ).fetchall()
+
+    assert len(events) == 1
+    event_type, payload_json, previous_hash = events[0]
+    payload = json.loads(payload_json)
+    assert event_type == "action_state_changed"
+    assert payload == {
+        "action_id": "action-1",
+        "action_type": "campaign_review",
+        "from_status": "awaiting_confirmation",
+        "principal_subject": "user-42",
+        "principal_tenant": "tenant-1",
+        "to_status": "executing",
+        "version": 2,
+    }
+    assert previous_hash is None

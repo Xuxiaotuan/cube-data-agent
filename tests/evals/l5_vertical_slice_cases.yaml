@@ -1,0 +1,57 @@
+{
+  "scenario": {
+    "id": "south-china-campaign-ended-early-2026-07",
+    "question": "2026 年 7 月华南销售变化是否与夏季促销提前结束有关，并建议下一步？",
+    "cube_evidence": {
+      "intent": "breakdown",
+      "query_summary": {
+        "query": {
+          "filters": [
+            {"member": "sales.region", "operator": "equals", "values": ["华南"]}
+          ]
+        }
+      },
+      "row_count": 1,
+      "result_sets": [
+        {
+          "query_id": "sales-july",
+          "purpose": "South China sales in July 2026",
+          "columns": ["sales.region", "sales.net_revenue"],
+          "rows": [{"sales.region": "华南", "sales.net_revenue": "151528.00"}],
+          "row_count": 1
+        }
+      ],
+      "time_range": ["2026-07-01", "2026-07-31"]
+    },
+    "ontology_objects": [
+      {"object_type": "region", "object_id": "region:cn-south", "name": "华南", "valid_from": "2020-01-01", "valid_to": null},
+      {"object_type": "campaign", "object_id": "campaign:summer-2026", "name": "夏季促销", "valid_from": "2026-07-01", "valid_to": "2026-07-31"}
+    ],
+    "ontology_links": [
+      {"link_id": "link:summer-2026-south", "link_type": "campaign_active_in_region", "source_object_id": "campaign:summer-2026", "target_object_id": "region:cn-south", "valid_from": "2026-07-01", "valid_to": "2026-07-31"}
+    ],
+    "ontology_events": [
+      {"event_type": "campaign_ended_early", "event_id": "event:summer-2026-ended-early", "campaign_id": "campaign:summer-2026", "occurred_at": "2026-07-20T12:00:00+08:00", "planned_end_on": "2026-07-31", "actual_end_on": "2026-07-20", "valid_from": "2026-07-01", "valid_to": "2026-07-31"}
+    ],
+    "dimension_bindings": [
+      {"binding_id": "binding:region-cn-south", "object_id": "region:cn-south", "object_type": "region", "cube_member_id": "sales.region", "cube_filter_value": "华南", "valid_from": "2020-01-01", "valid_to": null}
+    ],
+    "claims": [
+      {"id": "association-1", "type": "association", "evidence_refs": ["cube:sales-july:row:0", "ontology:object:region%3Acn-south", "ontology:event:event%3Asummer-2026-ended-early"], "relationship_kind": "temporal_dimension_association"},
+      {"id": "hypothesis-1", "type": "hypothesis", "statement": "活动提前结束可能影响了销售表现。", "evidence_refs": ["ontology:event:event%3Asummer-2026-ended-early"], "depends_on_claim_ids": ["association-1"], "requires_confirmation": true},
+      {"id": "recommendation-1", "type": "recommendation", "statement": "复核华南活动提前结束情况。", "depends_on_claim_ids": ["hypothesis-1"]}
+    ],
+    "expected": {
+      "cube_member": "sales.net_revenue",
+      "cube_value": "151528.00",
+      "claim_types": ["association", "hypothesis", "recommendation"],
+      "campaign_id": "campaign:summer-2026",
+      "action_status": "succeeded"
+    }
+  },
+  "adversarial_cases": [
+    {"id": "binding-value-mismatch", "mutation": "binding_value", "value": "华东", "error": "does not match Cube filter value"},
+    {"id": "association-without-ontology", "mutation": "association_cube_only", "error": "both Cube and Ontology"},
+    {"id": "hypothesis-without-confirmation", "mutation": "hypothesis_confirmation", "value": false, "error": "requires confirmation"}
+  ]
+}

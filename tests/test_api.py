@@ -5,10 +5,22 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+import app.api as api_module
+
+from app.actions.contracts import ActionRecord, ActionStatus
+from app.actions.service import ActionService
+from app.actions.store import ActionStore
 from app.agent.agentscope_events import event_to_sse
 from app.agent.agentscope_runtime import RuntimeEvent
-from app.api import app, sse
+from app.api import (
+    OntologyActionServices,
+    app,
+    build_ontology_action_services,
+    lifespan,
+    sse,
+)
 from app.cube.client import CubeClientError
+from app.auth import Principal
 
 
 def parse_sse(payload: str) -> list[tuple[str, dict]]:
@@ -22,11 +34,23 @@ def parse_sse(payload: str) -> list[tuple[str, dict]]:
 
 
 class RecordingAudit:
-    def __init__(self):
+    def __init__(self, *, fail_transition_once: bool = False):
         self.records = []
+        self.transitions = []
+        self.fail_transition_once = fail_transition_once
+        self._transition_ids = set()
 
     def record(self, **record):
         self.records.append(record)
+
+    def record_action_transition(self, **transition):
+        if self.fail_transition_once:
+            self.fail_transition_once = False
+            raise RuntimeError("sensitive audit backend failure")
+        if transition["transition_id"] in self._transition_ids:
+            return
+        self._transition_ids.add(transition["transition_id"])
+        self.transitions.append(transition)
 
 
 class FakeRuntime:
@@ -68,6 +92,102 @@ def readiness_capability(cube_client):
     )
 
 
+class RecordingOntologyLifecycle:
+    def __init__(self, *, error=None):
+        self.error = error
+        self.probe_calls = 0
+        self.close_calls = 0
+
+    async def probe(self):
+        self.probe_calls += 1
+        if self.error is not None:
+            raise self.error
+
+    async def close(self):
+        self.close_calls += 1
+
+
+def ontology_services(*, error=None):
+    return OntologyActionServices(
+        ontology_capability=object(),
+        action_service=object(),
+        lifecycle=RecordingOntologyLifecycle(error=error),
+    )
+
+
+class LifespanHttpClient:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        return False
+
+
+class LifespanChatModel:
+    def __init__(self):
+        self.close_calls = 0
+
+    async def aclose(self):
+        self.close_calls += 1
+
+
+def patch_lifespan_dependencies(monkeypatch, services):
+    settings = SimpleNamespace(
+        cube_timeout_seconds=1,
+        conversation_history_character_budget=10,
+    )
+    chat_model = LifespanChatModel()
+    monkeypatch.setattr("app.api.get_settings", lambda: settings)
+    monkeypatch.setattr("app.api.httpx.AsyncClient", lambda **kwargs: LifespanHttpClient())
+    monkeypatch.setattr("app.api.CubeClient", lambda *args, **kwargs: object())
+    monkeypatch.setattr("app.api.build_chat_model", lambda settings: chat_model)
+    monkeypatch.setattr(
+        "app.api.SkillRegistry.from_directory",
+        lambda: SimpleNamespace(allowed_views=lambda: set()),
+    )
+    monkeypatch.setattr("app.api.CubeCapability", lambda **kwargs: object())
+    monkeypatch.setattr("app.api.AuditStore", lambda path: object())
+    monkeypatch.setattr("app.api.AgentScopeRuntime", lambda **kwargs: object())
+
+    async def build_services(settings):
+        return services
+
+    monkeypatch.setattr("app.api.build_local_ontology_action_services", build_services)
+    return chat_model
+
+
+def test_production_api_has_no_global_ontology_factory_injection_point():
+    assert not hasattr(api_module, "ontology_action_factory")
+    assert not hasattr(api_module, "configure_ontology_action_factory")
+
+
+@pytest.mark.asyncio
+async def test_lifespan_probes_local_ontology_and_closes_it_on_shutdown(monkeypatch):
+    services = ontology_services()
+    chat_model = patch_lifespan_dependencies(monkeypatch, services)
+
+    async with lifespan(app):
+        assert app.state.ontology_action_services is services
+        assert services.lifecycle.probe_calls == 1
+        assert services.lifecycle.close_calls == 0
+
+    assert services.lifecycle.close_calls == 1
+    assert chat_model.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_lifespan_closes_local_ontology_when_startup_probe_fails(monkeypatch):
+    services = ontology_services(error=RuntimeError("ontology unavailable"))
+    chat_model = patch_lifespan_dependencies(monkeypatch, services)
+
+    with pytest.raises(RuntimeError, match="ontology unavailable"):
+        async with lifespan(app):
+            pass
+
+    assert services.lifecycle.close_calls == 1
+    assert chat_model.close_calls == 1
+
+
 async def post_with_runtime(monkeypatch, runtime):
     audit = RecordingAudit()
     monkeypatch.setattr(app.state, "runtime", runtime, raising=False)
@@ -88,6 +208,77 @@ async def post_with_runtime(monkeypatch, runtime):
     return response, audit
 
 
+def action_principal() -> Principal:
+    return Principal(
+        role="admin",
+        region=None,
+        subject="user-42",
+        tenant="tenant-1",
+        scopes=frozenset({"campaign:review"}),
+    )
+
+
+def awaiting_action() -> ActionRecord:
+    return ActionRecord(
+        action_id="action-1",
+        status=ActionStatus.AWAITING_CONFIRMATION,
+        campaign_id="summer-sale",
+        recommendation_claim_id="recommendation-1",
+        reason="复核活动提前结束",
+        owner_tenant="tenant-1",
+        created_by_subject="user-42",
+        idempotency_key="proposal-key-1",
+        version=1,
+    )
+
+
+async def post_action_proposal(
+    monkeypatch,
+    tmp_path,
+    *,
+    audit: RecordingAudit,
+):
+    action = awaiting_action()
+    service = ActionService(
+        store=ActionStore(tmp_path / "actions.sqlite"),
+        gateway=object(),
+        authorize=lambda principal, record: bool(
+            principal.scopes
+            & {"action:read", "action:confirm", "action:cancel", "action:reconcile"}
+        ),
+    )
+    service.store.create_or_get(action)
+    runtime = FakeRuntime(
+        [
+            RuntimeEvent(
+                "completed",
+                {
+                    "answer": "已生成待确认的活动复核建议",
+                    "capabilities_used": ["action_proposal"],
+                    "action_proposal": action.model_dump(mode="json"),
+                },
+            )
+        ]
+    )
+    monkeypatch.setattr("app.api.principal_from_request", lambda request: action_principal())
+    monkeypatch.setattr(app.state, "runtime", runtime, raising=False)
+    monkeypatch.setattr(app.state, "action_service", service, raising=False)
+    monkeypatch.setattr(app.state, "audit", audit, raising=False)
+    monkeypatch.setattr(
+        app.state,
+        "cube_capability",
+        SimpleNamespace(model_version="cube-v1"),
+        raising=False,
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/threads/thread-1/messages",
+            json={"question": "生成活动复核建议"},
+        )
+    return response, service, action
+
+
 @pytest.mark.asyncio
 async def test_readyz_probes_cube_with_an_authorization_context(monkeypatch):
     cube_client = ReadinessCubeClient()
@@ -97,15 +288,25 @@ async def test_readyz_probes_cube_with_an_authorization_context(monkeypatch):
         readiness_capability(cube_client),
         raising=False,
     )
+    services = ontology_services()
+    monkeypatch.setattr(app.state, "ontology_action_services", services, raising=False)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/readyz")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready", "dependencies": {"cube": "ok"}}
+    assert response.json() == {
+        "status": "ready",
+        "dependencies": {
+            "cube": "ok",
+            "ontology": "ok",
+            "actions": "ok",
+        },
+    }
     assert cube_client.calls == 1
     assert len(cube_client.tokens) == 1
+    assert services.lifecycle.probe_calls == 1
 
 
 @pytest.mark.asyncio
@@ -119,6 +320,8 @@ async def test_readyz_reports_cube_unavailable_without_leaking_details(monkeypat
         readiness_capability(cube_client),
         raising=False,
     )
+    services = ontology_services()
+    monkeypatch.setattr(app.state, "ontology_action_services", services, raising=False)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -127,9 +330,60 @@ async def test_readyz_reports_cube_unavailable_without_leaking_details(monkeypat
     assert response.status_code == 503
     assert response.json() == {
         "status": "not_ready",
-        "dependencies": {"cube": "unavailable"},
+        "dependencies": {
+            "cube": "unavailable",
+            "ontology": "ok",
+            "actions": "ok",
+        },
     }
     assert "sensitive upstream response" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_readyz_reports_ontology_probe_failure_without_leaking_details(monkeypatch):
+    cube_client = ReadinessCubeClient()
+    monkeypatch.setattr(
+        app.state,
+        "cube_capability",
+        readiness_capability(cube_client),
+        raising=False,
+    )
+    services = ontology_services(error=RuntimeError("secret DSN and database details"))
+    monkeypatch.setattr(app.state, "ontology_action_services", services, raising=False)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "not_ready",
+        "dependencies": {
+            "cube": "ok",
+            "ontology": "unavailable",
+            "actions": "unavailable",
+        },
+    }
+    assert "secret DSN" not in response.text
+    assert services.lifecycle.probe_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_ontology_action_services_have_an_explicit_async_factory_hook():
+    expected = ontology_services()
+    calls = []
+
+    async def factory(**kwargs):
+        calls.append(kwargs)
+        return expected
+
+    result = await build_ontology_action_services(
+        factory,
+        settings="settings",
+    )
+
+    assert result is expected
+    assert calls == [{"settings": "settings"}]
 
 
 def test_sse_event_is_valid_and_keeps_chinese_text():
@@ -222,14 +476,19 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
     assert all(data["thread_id"] == "thread-1" for _, data in events)
 
     evidence_events = [data["evidence"] for name, data in events if name == "evidence"]
-    assert [item["id"] for item in evidence_events] == ["main", "main:row:0", "main:row:1"]
+    run_id = events[0][1]["run_id"]
+    assert [item["id"] for item in evidence_events] == [
+        f"{run_id}:cube:main",
+        f"{run_id}:cube:main:row:0",
+        f"{run_id}:cube:main:row:1",
+    ]
     assert len({item["id"] for item in evidence_events}) == len(evidence_events)
     assert evidence_events[0]["query"] == {"measures": ["sales.net_revenue"]}
     visualization_events = [
         data["visualization"] for name, data in events if name == "visualization"
     ]
     assert len(visualization_events) == 1
-    assert visualization_events[0]["source_refs"] == ["main"]
+    assert visualization_events[0]["source_refs"] == [f"{run_id}:cube:main"]
 
     completed_payload = events[-1][1]
     assert completed_payload["answer"] == "华东销售额最高"
@@ -242,11 +501,84 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
         (
             "查询区域销售额",
             "thread-1",
-            {"role": "admin", "region": None},
+            {
+                "role": "admin",
+                "region": None,
+                "subject": None,
+                "tenant": None,
+                "scopes": [],
+            },
         )
     ]
     assert audit.records[0]["capabilities_used"] == ["cube_query"]
+    assert audit.records[0]["principal_subject"] is None
+    assert audit.records[0]["principal_tenant"] is None
     assert audit.records[0]["error_code"] is None
+
+
+@pytest.mark.asyncio
+async def test_completed_stream_exposes_safe_action_proposal_and_projects_initial_transition(
+    monkeypatch,
+    tmp_path,
+):
+    audit = RecordingAudit()
+
+    response, service, action = await post_action_proposal(
+        monkeypatch,
+        tmp_path,
+        audit=audit,
+    )
+
+    events = parse_sse(response.text)
+    assert [name for name, _ in events][-1] == "completed"
+    proposal = events[-1][1]["action_proposal"]
+    assert proposal == {
+        "action_id": "action-1",
+        "action_type": "campaign_review",
+        "status": "awaiting_confirmation",
+        "campaign_id": "summer-sale",
+        "recommendation_claim_id": "recommendation-1",
+        "reason": "复核活动提前结束",
+        "version": 1,
+    }
+    assert "owner_tenant" not in proposal
+    assert "created_by_subject" not in proposal
+    assert "idempotency_key" not in proposal
+    assert service.store.list_unprojected_transitions(action.action_id) == []
+    assert [
+        (item["from_status"], item["to_status"], item["version"]) for item in audit.transitions
+    ] == [(None, "awaiting_confirmation", 1)]
+
+
+@pytest.mark.asyncio
+async def test_initial_projection_failure_keeps_proposal_and_retry_is_idempotent(
+    monkeypatch,
+    tmp_path,
+):
+    audit = RecordingAudit(fail_transition_once=True)
+
+    failed, service, action = await post_action_proposal(
+        monkeypatch,
+        tmp_path,
+        audit=audit,
+    )
+
+    failed_events = parse_sse(failed.text)
+    assert [name for name, _ in failed_events][-1] == "failed"
+    assert failed_events[-1][1]["message"] == "请求处理失败，请稍后重试。"
+    assert "sensitive audit backend failure" not in failed.text
+    assert service.store.get(action.action_id) == action
+    assert len(service.store.list_unprojected_transitions(action.action_id)) == 1
+
+    retried, _, _ = await post_action_proposal(
+        monkeypatch,
+        tmp_path,
+        audit=audit,
+    )
+
+    assert [name for name, _ in parse_sse(retried.text)][-1] == "completed"
+    assert service.store.list_unprojected_transitions(action.action_id) == []
+    assert [item["to_status"] for item in audit.transitions] == ["awaiting_confirmation"]
 
 
 @pytest.mark.asyncio

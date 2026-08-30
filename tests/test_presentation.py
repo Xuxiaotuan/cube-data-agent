@@ -1,40 +1,49 @@
+import pytest
+
 from app.presentation import AnswerCard
 
 
 def test_answer_card_links_metrics_and_charts_to_evidence():
-    card = AnswerCard.from_state({
-        "answer": "按区域分析完成",
-        "question": "按区域查询销售额",
-        "semantic_frame": {"domain": "sales", "measure": "sales.net_revenue"},
-        "evidence": {"query": {"measures": ["sales.net_revenue"]}},
-        "cube_queries": [{"name": "q_breakdown", "query": {"dimensions": ["sales.region"]}}],
-        "evidence_pack": {
-            "semantic_context": {
-                "measure": "sales.net_revenue",
-                "definition": "支付金额扣除退款金额",
-            },
-            "key_values": {"sales.net_revenue": 576508.0},
-            "result_sets": [{
-                "query_id": "q_breakdown",
-                "purpose": "区域拆分",
-                "rows": [
-                    {"region": "华东", "value": "10"},
-                    {"region": "华南", "value": "8"},
+    card = AnswerCard.from_state(
+        {
+            "answer": "按区域分析完成",
+            "question": "按区域查询销售额",
+            "semantic_frame": {"domain": "sales", "measure": "sales.net_revenue"},
+            "evidence": {"query": {"measures": ["sales.net_revenue"]}},
+            "cube_queries": [{"name": "q_breakdown", "query": {"dimensions": ["sales.region"]}}],
+            "evidence_pack": {
+                "semantic_context": {
+                    "measure": "sales.net_revenue",
+                    "definition": "支付金额扣除退款金额",
+                },
+                "key_values": {"sales.net_revenue": 576508.0},
+                "result_sets": [
+                    {
+                        "query_id": "q_breakdown",
+                        "purpose": "区域拆分",
+                        "rows": [
+                            {"region": "华东", "value": "10"},
+                            {"region": "华南", "value": "8"},
+                        ],
+                    }
                 ],
-            }],
-        },
-    })
+            },
+        }
+    )
 
     assert card.metrics == []
-    assert card.visualizations[0].source_refs == ["q_breakdown"]
+    assert card.visualizations[0].source_refs == ["cube:q_breakdown"]
     assert card.evidence[0].rows[0]["region"] == "华东"
     assert card.evidence[0].query == {"dimensions": ["sales.region"]}
     assert card.evidence[0].semantic_context["definition"] == "支付金额扣除退款金额"
     assert [step.id for step in card.trace] == ["semantic", "query", "result", "answer"]
     assert card.trace[1].output[0]["name"] == "q_breakdown"
     assert card.trace[1].summary.startswith("生成 1 个 Cube 查询")
-    assert card.tables[0].row_source_refs == ["q_breakdown:row:0", "q_breakdown:row:1"]
-    assert card.evidence[1].id == "q_breakdown:row:0"
+    assert card.tables[0].row_source_refs == [
+        "cube:q_breakdown:row:0",
+        "cube:q_breakdown:row:1",
+    ]
+    assert card.evidence[1].id == "cube:q_breakdown:row:0"
 
 
 def test_answer_card_for_direct_answer_has_no_data_artifacts():
@@ -49,17 +58,360 @@ def test_answer_card_for_direct_answer_has_no_data_artifacts():
 
 
 def test_answer_card_exposes_structured_rows_for_table_rendering():
-    card = AnswerCard.from_state({
-        "answer": "结果如下",
-        "evidence_pack": {
-            "result_sets": [{
-                "query_id": "main",
-                "purpose": "区域销售额",
-                "rows": [{"sales.region": "华东", "sales.net_revenue": "10"}],
-            }],
-        },
-        "cube_queries": [{"name": "main", "query": {"measures": ["sales.net_revenue"]}}],
-    })
+    card = AnswerCard.from_state(
+        {
+            "answer": "结果如下",
+            "evidence_pack": {
+                "result_sets": [
+                    {
+                        "query_id": "main",
+                        "purpose": "区域销售额",
+                        "rows": [{"sales.region": "华东", "sales.net_revenue": "10"}],
+                    }
+                ],
+            },
+            "cube_queries": [{"name": "main", "query": {"measures": ["sales.net_revenue"]}}],
+        }
+    )
 
     assert card.visualizations == []
     assert card.tables[0].data[0]["sales.region"] == "华东"
+
+
+def test_answer_card_renders_structured_claim_without_model_authored_text():
+    card = AnswerCard.from_state(
+        {
+            "hybrid_evidence": {
+                "cube_evidence": {
+                    "result_sets": [{"query_id": "sales", "rows": []}],
+                },
+                "claims": [
+                    {
+                        "id": "fact-1",
+                        "type": "fact",
+                        "fact_kind": "cube_observation",
+                        "evidence_refs": ["cube:sales"],
+                    }
+                ],
+            }
+        }
+    )
+
+    assert card.claims[0].display_text == "事实：已验证 Cube 数字证据。"
+    assert "text" not in card.claims[0].model_dump()
+    assert "causal" not in card.claims[0].model_dump()
+
+
+def test_answer_card_namespaces_sources_per_run():
+    card = AnswerCard.from_state(
+        {
+            "answer": "结果如下",
+            "evidence_pack": {
+                "result_sets": [
+                    {
+                        "query_id": "main",
+                        "purpose": "区域销售额",
+                        "rows": [{"sales.region": "华南", "sales.net_revenue": "10"}],
+                    }
+                ]
+            },
+        },
+        source_namespace="run-42",
+    )
+
+    assert card.evidence[0].id == "run-42:cube:main"
+    assert card.evidence[0].canonical_id == "cube:main"
+    assert card.tables[0].source_refs == ["run-42:cube:main"]
+    assert card.tables[0].row_source_refs == ["run-42:cube:main:row:0"]
+
+
+def test_cube_query_public_id_cannot_collide_with_ontology_source():
+    card = AnswerCard.from_state(
+        {
+            "hybrid_evidence": {
+                "cube_evidence": {
+                    "result_sets": [{"query_id": "ontology:event:x", "rows": [{"value": 1}]}]
+                },
+                "ontology_events": [{"event_id": "x", "event_type": "campaign_ended_early"}],
+            }
+        }
+    )
+
+    ids = {item.id for item in card.evidence}
+    assert "cube:ontology%3Aevent%3Ax" in ids
+    assert "ontology:event:x" in ids
+    assert len(ids) == len(card.evidence)
+
+
+def test_answer_card_exposes_hybrid_claims_and_clickable_ontology_sources():
+    card = AnswerCard.from_state(
+        {
+            "answer": "销售变化与活动提前结束在时间和区域上重合。",
+            "hybrid_evidence": {
+                "cube_evidence": {
+                    "intent": "breakdown",
+                    "result_sets": [
+                        {
+                            "query_id": "sales/july",
+                            "purpose": "华南 7 月销售额",
+                            "rows": [{"sales.region": "华南", "sales.net_revenue": "151528.00"}],
+                        }
+                    ],
+                },
+                "ontology_objects": [
+                    {
+                        "object_type": "campaign",
+                        "object_id": "summer:sale",
+                        "name": "夏季促销",
+                        "valid_from": "2026-07-01",
+                        "valid_to": "2026-07-31",
+                    }
+                ],
+                "ontology_links": [],
+                "ontology_events": [
+                    {
+                        "event_type": "campaign_ended_early",
+                        "event_id": "ended/early",
+                        "campaign_id": "summer:sale",
+                        "occurred_at": "2026-07-20T12:00:00Z",
+                        "planned_end_on": "2026-07-30",
+                        "actual_end_on": "2026-07-20",
+                        "valid_from": "2026-07-20",
+                        "valid_to": "2026-07-20",
+                    }
+                ],
+                "dimension_bindings": [],
+                "claims": [
+                    {
+                        "id": "association-1",
+                        "type": "association",
+                        "relationship_kind": "temporal_dimension_association",
+                        "evidence_refs": [
+                            "cube:sales%2Fjuly:row:0",
+                            "ontology:event:ended%2Fearly",
+                        ],
+                        "depends_on_claim_ids": [],
+                        "requires_confirmation": False,
+                    }
+                ],
+            },
+        },
+        source_namespace="run-42",
+    )
+
+    assert {item.kind for item in card.evidence} >= {
+        "cube_row",
+        "ontology_object",
+        "ontology_event",
+    }
+    claim = card.claims[0]
+    assert claim.type == "association"
+    assert claim.display_text == (
+        "关联：Cube 数字与 Ontology 业务证据在时间和业务维度上重合；该关联不证明因果。"
+    )
+    assert claim.source_refs == [
+        "run-42:cube:sales%2Fjuly:row:0",
+        "run-42:ontology:event:ended%2Fearly",
+    ]
+    assert all(source in {item.id for item in card.evidence} for source in claim.source_refs)
+
+
+def test_answer_card_materializes_key_and_calculation_claim_sources():
+    card = AnswerCard.from_state(
+        {
+            "answer": "销售额下降 12%。",
+            "hybrid_evidence": {
+                "cube_evidence": {
+                    "intent": "period_comparison",
+                    "query_summary": {"query": {"measures": ["sales.net_revenue"]}},
+                    "key_values": {"sales.net_revenue": "151528.00"},
+                    "calculations": {"change:percent": -12.0},
+                    "result_sets": [],
+                },
+                "ontology_objects": [],
+                "ontology_links": [],
+                "ontology_events": [],
+                "dimension_bindings": [],
+                "claims": [
+                    {
+                        "id": "fact-value",
+                        "type": "fact",
+                        "fact_kind": "cube_observation",
+                        "evidence_refs": ["cube:key:sales.net_revenue"],
+                    },
+                    {
+                        "id": "fact-change",
+                        "type": "fact",
+                        "fact_kind": "cube_observation",
+                        "evidence_refs": ["cube:calculation:change%3Apercent"],
+                    },
+                ],
+            },
+        },
+        source_namespace="run-42",
+    )
+
+    evidence = {item.canonical_id: item for item in card.evidence}
+    assert evidence["cube:key:sales.net_revenue"].kind == "cube_key"
+    assert evidence["cube:key:sales.net_revenue"].rows == [
+        {"name": "sales.net_revenue", "value": "151528.00"}
+    ]
+    assert evidence["cube:calculation:change%3Apercent"].kind == "cube_calculation"
+    assert evidence["cube:calculation:change%3Apercent"].rows == [
+        {"name": "change:percent", "value": -12.0}
+    ]
+    assert card.metrics[0].source_ref == "run-42:cube:key:sales.net_revenue"
+    assert card.claims[0].source_refs == ["run-42:cube:key:sales.net_revenue"]
+    assert card.claims[1].source_refs == ["run-42:cube:calculation:change%3Apercent"]
+
+
+def test_answer_card_rejects_claim_source_without_public_evidence():
+    with pytest.raises(ValueError, match="claim evidence source is not present"):
+        AnswerCard.from_state(
+            {
+                "hybrid_evidence": {
+                    "cube_evidence": {"intent": "breakdown", "result_sets": []},
+                    "ontology_objects": [],
+                    "ontology_links": [],
+                    "ontology_events": [],
+                    "dimension_bindings": [],
+                    "claims": [
+                        {
+                            "id": "fact-missing",
+                            "type": "fact",
+                            "fact_kind": "cube_observation",
+                            "evidence_refs": ["cube:missing"],
+                        }
+                    ],
+                }
+            }
+        )
+
+
+def test_answer_card_resolves_transitive_claim_sources_in_stable_order():
+    card = AnswerCard.from_state(
+        {
+            "hybrid_evidence": {
+                "cube_evidence": {
+                    "result_sets": [
+                        {
+                            "query_id": "sales",
+                            "rows": [{"sales.region": "华南", "sales.net_revenue": "10"}],
+                        }
+                    ],
+                },
+                "ontology_events": [
+                    {
+                        "event_id": "ended",
+                        "event_type": "campaign_ended_early",
+                    }
+                ],
+                "claims": [
+                    {
+                        "id": "fact-1",
+                        "type": "fact",
+                        "fact_kind": "cube_observation",
+                        "evidence_refs": ["cube:sales"],
+                    },
+                    {
+                        "id": "association-1",
+                        "type": "association",
+                        "relationship_kind": "temporal_dimension_association",
+                        "evidence_refs": [
+                            "cube:sales:row:0",
+                            "ontology:event:ended",
+                        ],
+                    },
+                    {
+                        "id": "hypothesis-1",
+                        "type": "hypothesis",
+                        "statement": "活动提前结束可能影响了销售。",
+                        "evidence_refs": ["ontology:event:ended"],
+                        "depends_on_claim_ids": ["association-1", "fact-1"],
+                        "requires_confirmation": True,
+                    },
+                    {
+                        "id": "recommendation-1",
+                        "type": "recommendation",
+                        "statement": "复核活动提前结束情况。",
+                        "depends_on_claim_ids": ["hypothesis-1"],
+                    },
+                ],
+            }
+        },
+        source_namespace="run-42",
+    )
+
+    assert card.claims[0].source_refs == ["run-42:cube:sales"]
+    assert card.claims[1].source_refs == [
+        "run-42:cube:sales:row:0",
+        "run-42:ontology:event:ended",
+    ]
+    assert card.claims[2].source_refs == [
+        "run-42:ontology:event:ended",
+        "run-42:cube:sales:row:0",
+        "run-42:cube:sales",
+    ]
+    assert card.claims[3].source_refs == [
+        "run-42:ontology:event:ended",
+        "run-42:cube:sales:row:0",
+        "run-42:cube:sales",
+    ]
+    evidence_ids = {item.id for item in card.evidence}
+    assert all(
+        source_ref in evidence_ids for claim in card.claims for source_ref in claim.source_refs
+    )
+
+
+def test_answer_card_safely_resolves_missing_and_circular_claim_dependencies():
+    card = AnswerCard.from_state(
+        {
+            "hybrid_evidence": {
+                "cube_evidence": {
+                    "result_sets": [{"query_id": "sales", "rows": []}],
+                },
+                "ontology_events": [
+                    {
+                        "event_id": "ended",
+                        "event_type": "campaign_ended_early",
+                    }
+                ],
+                "claims": [
+                    {
+                        "id": "cycle-a",
+                        "type": "recommendation",
+                        "statement": "循环中的建议 A。",
+                        "evidence_refs": ["cube:sales"],
+                        "depends_on_claim_ids": ["cycle-b"],
+                    },
+                    {
+                        "id": "cycle-b",
+                        "type": "recommendation",
+                        "statement": "循环中的建议 B。",
+                        "evidence_refs": ["ontology:event:ended"],
+                        "depends_on_claim_ids": ["cycle-a"],
+                    },
+                    {
+                        "id": "recommendation-1",
+                        "type": "recommendation",
+                        "statement": "依赖缺失 Claim 和循环 Claim 的建议。",
+                        "depends_on_claim_ids": ["missing", "cycle-a"],
+                    },
+                ],
+            }
+        },
+        source_namespace="run-42",
+    )
+
+    assert card.claims[0].source_refs == [
+        "run-42:cube:sales",
+        "run-42:ontology:event:ended",
+    ]
+    assert card.claims[1].source_refs == [
+        "run-42:ontology:event:ended",
+        "run-42:cube:sales",
+    ]
+    assert card.claims[2].source_refs == [
+        "run-42:cube:sales",
+        "run-42:ontology:event:ended",
+    ]

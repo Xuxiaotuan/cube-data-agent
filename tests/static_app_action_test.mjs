@@ -136,6 +136,7 @@ await unauthenticatedCancel.listeners.click();
 assert.equal(actionRequests.length, 0, "cancellation without a token must not send a request");
 
 assert.equal(typeof context.setCubeDataAgentBearerToken, "function");
+assert.equal(typeof context.openSemanticSource, "function", "ontology evidence must expose a structured source opener");
 context.setCubeDataAgentBearerToken("integration-token");
 
 const authenticatedConfirmation = context.renderActionProposal(proposal);

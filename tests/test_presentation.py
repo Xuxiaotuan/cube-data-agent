@@ -125,6 +125,195 @@ def test_answer_card_namespaces_sources_per_run():
     assert card.tables[0].row_source_refs == ["run-42:cube:main:row:0"]
 
 
+def test_ontology_only_answer_has_clickable_structured_sources():
+    card = AnswerCard.from_state(
+        {
+            "answer": "夏季促销覆盖华南和服饰品类。",
+            "ontology_evidence": {
+                "objects": [
+                    {
+                        "object_type": "campaign",
+                        "object_id": "campaign:summer",
+                        "name": "夏季促销",
+                        "valid_from": "2026-07-01",
+                        "valid_to": "2026-07-31",
+                    }
+                ],
+                "links": [
+                    {
+                        "link_id": "link:summer-south",
+                        "link_type": "campaign_active_in_region",
+                        "source_object_id": "campaign:summer",
+                        "target_object_id": "region:cn-south",
+                        "valid_from": "2026-07-01",
+                        "valid_to": "2026-07-31",
+                    }
+                ],
+                "events": [
+                    {
+                        "event_type": "campaign_ended_early",
+                        "event_id": "event:summer-ended",
+                        "campaign_id": "campaign:summer",
+                        "occurred_at": "2026-07-20T12:00:00Z",
+                        "planned_end_on": "2026-07-31",
+                        "actual_end_on": "2026-07-20",
+                        "valid_from": "2026-07-01",
+                        "valid_to": "2026-07-31",
+                    }
+                ],
+                "dimension_bindings": [
+                    {
+                        "binding_id": "binding:region-south",
+                        "object_id": "region:cn-south",
+                        "object_type": "region",
+                        "cube_member_id": "sales.region",
+                        "cube_filter_value": "华南",
+                        "valid_from": "2020-01-01",
+                        "valid_to": None,
+                    }
+                ],
+            },
+        },
+        source_namespace="run-7",
+    )
+
+    assert {item.kind for item in card.evidence} == {
+        "ontology_object",
+        "ontology_link",
+        "ontology_event",
+        "dimension_binding",
+    }
+    assert all(item.id.startswith("run-7:ontology:") for item in card.evidence)
+
+
+def test_ontology_metric_reference_is_a_structured_source_when_present():
+    card = AnswerCard.from_state(
+        {
+            "ontology_evidence": {
+                "metric_reference": {
+                    "metric_id": "metric:net-revenue",
+                    "cube_member_id": "sales.net_revenue",
+                    "display_name": "销售额",
+                    "owner": "sales-analytics",
+                    "certification_status": "certified",
+                    "valid_from": "2020-01-01",
+                    "valid_to": None,
+                }
+            }
+        },
+        source_namespace="run-7",
+    )
+
+    assert len(card.evidence) == 1
+    assert card.evidence[0].kind == "metric_reference"
+    assert card.evidence[0].canonical_id == "ontology:metric:metric%3Anet-revenue"
+    assert card.evidence[0].id == "run-7:ontology:metric:metric%3Anet-revenue"
+
+
+def test_mixed_ontology_shapes_merge_and_keep_hybrid_claim_sources_resolvable():
+    card = AnswerCard.from_state(
+        {
+            "ontology_evidence": {
+                "objects": [
+                    {
+                        "object_type": "campaign",
+                        "object_id": "campaign:summer",
+                        "name": "夏季促销",
+                        "valid_from": "2026-07-01",
+                        "valid_to": "2026-07-31",
+                    }
+                ],
+                "events": [
+                    {
+                        "event_type": "campaign_ended_early",
+                        "event_id": "event:ended",
+                        "campaign_id": "campaign:summer",
+                        "occurred_at": "2026-07-20T12:00:00Z",
+                        "planned_end_on": "2026-07-31",
+                        "actual_end_on": "2026-07-20",
+                        "valid_from": "2026-07-01",
+                        "valid_to": "2026-07-31",
+                    }
+                ],
+            },
+            "hybrid_evidence": {
+                "cube_evidence": {"result_sets": []},
+                "ontology_objects": [
+                    {
+                        "object_type": "campaign",
+                        "object_id": "campaign:summer",
+                        "name": "夏季促销",
+                        "valid_from": "2026-07-01",
+                        "valid_to": "2026-07-31",
+                    },
+                    {
+                        "object_type": "region",
+                        "object_id": "region:cn-south",
+                        "name": "华南",
+                        "valid_from": "2020-01-01",
+                        "valid_to": None,
+                    },
+                ],
+                "ontology_events": [
+                    {
+                        "event_type": "campaign_ended_early",
+                        "event_id": "event:ended",
+                        "campaign_id": "campaign:summer",
+                        "occurred_at": "2026-07-20T12:00:00Z",
+                        "planned_end_on": "2026-07-31",
+                        "actual_end_on": "2026-07-20",
+                        "valid_from": "2026-07-01",
+                        "valid_to": "2026-07-31",
+                    }
+                ],
+                "claims": [
+                    {
+                        "id": "fact-1",
+                        "type": "fact",
+                        "fact_kind": "ontology_observation",
+                        "evidence_refs": [
+                            "ontology:object:region%3Acn-south",
+                            "ontology:event:event%3Aended",
+                        ],
+                    }
+                ],
+            },
+        },
+        source_namespace="run-mixed",
+    )
+
+    source_ids = [item.id for item in card.evidence]
+    assert source_ids.count("run-mixed:ontology:object:campaign%3Asummer") == 1
+    assert "run-mixed:ontology:object:region%3Acn-south" in source_ids
+    assert "run-mixed:ontology:event:event%3Aended" in source_ids
+    assert card.claims[0].source_refs == [
+        "run-mixed:ontology:object:region%3Acn-south",
+        "run-mixed:ontology:event:event%3Aended",
+    ]
+
+
+def test_unrequested_plural_metric_payload_is_not_materialized():
+    card = AnswerCard.from_state(
+        {
+            "ontology_evidence": {
+                "metric_references": [
+                    {
+                        "metric_id": "metric:net-revenue",
+                        "cube_member_id": "sales.net_revenue",
+                        "display_name": "销售额",
+                        "owner": "sales-analytics",
+                        "certification_status": "certified",
+                        "valid_from": "2020-01-01",
+                        "valid_to": None,
+                    }
+                ]
+            }
+        }
+    )
+
+    assert card.evidence == []
+
+
 def test_cube_query_public_id_cannot_collide_with_ontology_source():
     card = AnswerCard.from_state(
         {

@@ -20,6 +20,42 @@ h1 { margin: 0; font-size: clamp(30px, 5vw, 54px); letter-spacing: -.045em; line
 .subtitle { color: var(--muted); margin: 14px 0 0; font-size: 15px; }
 .connection { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .connection span { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 4px #dcfce7; }
+.view-nav { display: flex; gap: 4px; width: max-content; margin: 0 0 24px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.view-nav button { border: 0; border-radius: 8px; padding: 8px 12px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+.view-nav button.active { background: var(--blue-soft); color: var(--blue); font-weight: 800; }
+.semantic-workspace { display: grid; gap: 18px; }
+.workspace-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.workspace-heading h2 { margin: 0; font-size: 25px; letter-spacing: -.03em; }
+.workspace-heading p:not(.eyebrow) { margin: 8px 0 0; color: var(--muted); line-height: 1.6; }
+.workspace-status { max-width: 280px; padding: 10px 12px; border: 1px solid #bfdbfe; border-radius: 10px; background: var(--blue-soft); color: #1d4ed8; font-size: 12px; line-height: 1.5; }
+.semantic-layout { display: grid; grid-template-columns: minmax(220px, .7fr) minmax(0, 1.6fr); gap: 18px; align-items: start; }
+.semantic-catalog, .semantic-detail { padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); box-shadow: 0 8px 26px rgba(15, 23, 42, .035); }
+.semantic-catalog { display: grid; gap: 10px; }
+.development-identity-field { display: grid; gap: 5px; }
+.semantic-catalog label { color: var(--muted); font-size: 12px; font-weight: 700; }
+.semantic-catalog select, .semantic-catalog > input, .semantic-catalog > button, .semantic-controls button { min-height: 38px; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: #fff; color: var(--ink); font: inherit; }
+.semantic-catalog > button, .semantic-controls button { border-color: var(--blue); background: var(--blue); color: #fff; cursor: pointer; }
+.semantic-catalog > button:disabled, .semantic-controls button:disabled { opacity: .55; cursor: wait; }
+.ontology-source-list { display: grid; gap: 7px; max-height: 480px; overflow: auto; }
+.ontology-source { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 10px; background: #fff; color: var(--ink); text-align: left; font: inherit; font-size: 13px; cursor: pointer; }
+.ontology-source:hover { border-color: var(--blue); background: var(--blue-soft); }
+.semantic-detail > p { margin: 0; color: var(--muted); line-height: 1.6; }
+.semantic-source h3, .semantic-form h3 { margin: 0 0 14px; font-size: 17px; }
+.semantic-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.semantic-field { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
+.semantic-field dt { color: var(--muted); font-size: 11px; font-weight: 700; }
+.semantic-field dd { margin: 5px 0 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
+.semantic-version, .semantic-form-status { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.semantic-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 14px; }
+.semantic-controls button { min-height: 34px; }
+.semantic-controls button:last-child:not(:only-child) { background: #fff; color: var(--blue); }
+.semantic-form { display: grid; gap: 12px; }
+.semantic-form-field { display: grid; gap: 5px; }
+.semantic-form-field label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.semantic-form-field input, .semantic-form-field textarea, .lifecycle-controls input { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; color: var(--ink); background: #fff; font: inherit; font-size: 13px; }
+.semantic-form-field textarea { min-height: 80px; resize: vertical; }
+.semantic-form-field input[readonly] { background: #f8fafc; color: var(--muted); }
+.lifecycle-controls { padding-top: 12px; border-top: 1px solid var(--line); }
 .conversation { display: grid; gap: 18px; min-height: 360px; }
 .message { display: flex; align-items: flex-start; gap: 12px; }
 .message.user { justify-content: flex-end; }
@@ -117,7 +153,8 @@ textarea { display: block; width: 100%; resize: none; border: 0; outline: 0; pad
 .drawer.open { transform: translateX(0); }
 .drawer h2 { margin: 0 0 20px; }
 .drawer pre { overflow: auto; max-height: calc(100vh - 140px); padding: 16px; border-radius: 12px; background: #0f172a; color: #dbeafe; font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
+#semantic-source-content { overflow: auto; max-height: calc(100vh - 140px); }
 .close { position: absolute; top: 18px; right: 22px; border: 0; background: transparent; font-size: 28px; color: var(--muted); cursor: pointer; }
 .backdrop { position: fixed; inset: 0; z-index: 2; background: rgba(15, 23, 42, .22); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
-@media (max-width: 640px) { .shell { padding-top: 28px; } .hero { display: block; } .connection { margin-top: 20px; } .bubble, .result { max-width: calc(100vw - 80px); } .result { margin-left: 0; } .trace-grid { grid-template-columns: 1fr; } .chart-header { align-items: flex-start; flex-direction: column; } .pie-layout { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 640px) { .shell { width: min(100% - 20px, 1060px); padding-top: 28px; } .hero { display: block; } .connection { margin-top: 20px; } .bubble, .result { max-width: calc(100vw - 60px); } .result { margin-left: 0; } .trace-grid, .semantic-layout, .semantic-fields { grid-template-columns: 1fr; } .chart-header, .workspace-heading { align-items: flex-start; flex-direction: column; } .pie-layout { align-items: flex-start; flex-direction: column; } .workspace-status { max-width: none; width: 100%; } .drawer { width: min(100%, 520px); padding: 28px 20px; } }

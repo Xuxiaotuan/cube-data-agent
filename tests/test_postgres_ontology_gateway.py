@@ -11,12 +11,24 @@ import psycopg
 import pytest
 import pytest_asyncio
 from psycopg import OperationalError
-from psycopg.errors import CheckViolation, InsufficientPrivilege, UndefinedTable
+from psycopg.errors import (
+    CheckViolation,
+    ForeignKeyViolation,
+    InsufficientPrivilege,
+    UndefinedTable,
+)
 from psycopg_pool import AsyncConnectionPool
 
 from app.auth import Principal
 from app.infrastructure import postgres_ontology_gateway as postgres_gateway_module
 from app.infrastructure.postgres_ontology_gateway import PostgresOntologyGateway
+from app.ontology.change_contracts import (
+    CreateOntologyChange,
+    OntologyChangeRequest,
+    OntologySource,
+)
+from app.ontology.change_service import OntologyChangeService, StaleChangeVersionError
+from app.ontology.contracts import RegionObject
 from app.ontology.gateway import DefinitiveOntologyActionError, UncertainOntologyActionError
 
 
@@ -88,6 +100,135 @@ def south_manager() -> Principal:
         subject="south-manager",
         tenant="tenant-a",
     )
+
+
+@pytest.fixture
+def editor() -> Principal:
+    return Principal(
+        role="admin",
+        region=None,
+        subject="ontology-editor",
+        tenant="tenant-a",
+        scopes=frozenset({"ontology:edit", "ontology:read"}),
+    )
+
+
+@pytest.fixture
+def reviewer() -> Principal:
+    return Principal(
+        role="admin",
+        region=None,
+        subject="ontology-reviewer",
+        tenant="tenant-a",
+        scopes=frozenset({"ontology:approve", "ontology:read"}),
+    )
+
+
+@pytest.fixture
+def south_reviewer() -> Principal:
+    return Principal(
+        role="regional_manager",
+        region="华南",
+        subject="south-reviewer",
+        tenant="tenant-a",
+        scopes=frozenset({"ontology:approve", "ontology:read"}),
+    )
+
+
+@pytest.fixture
+def governed_region() -> str:
+    object_id = f"region:governed-{uuid4().hex}"
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute(
+            """
+            INSERT INTO ontology.business_object
+                (tenant_id, object_id, object_type, name, valid_from, valid_to)
+            VALUES
+                ('tenant-a', %s, 'region', '待治理区域', DATE '2020-01-01', NULL),
+                ('tenant-b', %s, 'region', '租户B同名区域', DATE '2020-01-01', NULL)
+            """,
+            (object_id, object_id),
+        )
+        connection.execute(
+            """
+            INSERT INTO ontology.object_grant (tenant_id, object_id, region)
+            VALUES ('tenant-a', %s, '华南')
+            """,
+            (object_id,),
+        )
+    try:
+        yield object_id
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            if connection.execute(
+                "SELECT to_regclass('ontology.change_request')"
+            ).fetchone()[0] is not None:
+                connection.execute(
+                    """
+                    DELETE FROM ontology.change_audit
+                    WHERE change_id IN (
+                        SELECT change_id FROM ontology.change_request WHERE target_id = %s
+                    )
+                    """,
+                    (object_id,),
+                )
+                connection.execute(
+                    "DELETE FROM ontology.change_request WHERE target_id = %s",
+                    (object_id,),
+                )
+            connection.execute(
+                "DELETE FROM ontology.object_grant WHERE object_id = %s",
+                (object_id,),
+            )
+            connection.execute(
+                "DELETE FROM ontology.business_object WHERE object_id = %s",
+                (object_id,),
+            )
+
+
+async def cube_member_exists(member: str) -> bool:
+    return member in {"sales.region", "sales.product_category", "sales.net_revenue"}
+
+
+def region_name_change(source: OntologySource, *, name: str = "华南大区") -> CreateOntologyChange:
+    return CreateOntologyChange(
+        target_kind="object",
+        target_id=source.target_id,
+        base_version=source.version,
+        proposed_payload=source.payload | {"name": name},
+        reason="统一业务区域名称",
+    )
+
+
+@pytest_asyncio.fixture
+async def pending_east_change(
+    gateway: PostgresOntologyGateway,
+    editor: Principal,
+):
+    service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+    source = await gateway.get_source("object", "region:cn-east", principal=editor)
+    draft = await service.create_draft(
+        region_name_change(source, name="华东大区"), principal=editor
+    )
+    pending = await service.submit(draft.change_id, expected_version=1, principal=editor)
+    try:
+        yield service, source, pending
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute(
+                """
+                DELETE FROM ontology.change_audit
+                WHERE tenant_id = 'tenant-a' AND change_id = %s
+                """,
+                (pending.change_id,),
+            )
+            connection.execute(
+                """
+                DELETE FROM ontology.change_request
+                WHERE tenant_id = 'tenant-a' AND change_id = %s
+                """,
+                (pending.change_id,),
+            )
 
 
 @pytest.fixture
@@ -384,6 +525,631 @@ async def test_regional_manager_inherits_visibility_for_links_events_and_binding
     )
     with pytest.raises(LookupError):
         await gateway.get_object("region:cn-east", principal=south_manager)
+
+
+async def test_change_source_catalog_is_typed_tenant_isolated_and_inherits_regional_rls(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    editor: Principal,
+    south_manager: Principal,
+) -> None:
+    """Breaks if catalog reads bypass the typed target map, tenant RLS, or object grants."""
+    editor_sources = await gateway.list_sources("object", principal=editor)
+    editor_source = await gateway.get_source("object", governed_region, principal=editor)
+    manager_source = await gateway.get_source("object", governed_region, principal=south_manager)
+    tenant_b_source = await gateway.get_source(
+        "object",
+        governed_region,
+        principal=Principal(
+            role="admin",
+            region=None,
+            subject="tenant-b-editor",
+            tenant="tenant-b",
+            scopes=frozenset({"ontology:read"}),
+        ),
+    )
+
+    assert governed_region in {source.target_id for source in editor_sources}
+    assert (editor_source.kind, editor_source.version, editor_source.payload["name"]) == (
+        "object",
+        1,
+        "待治理区域",
+    )
+    assert manager_source == editor_source
+    assert tenant_b_source.payload["name"] == "租户B同名区域"
+    with pytest.raises(LookupError):
+        await gateway.get_source("object", "region:cn-east", principal=south_manager)
+    with pytest.raises(ValueError, match="unsupported Ontology target kind"):
+        await gateway.get_source("business_object; DROP SCHEMA ontology", governed_region, principal=editor)
+
+
+async def test_pending_change_is_not_visible_until_atomic_approval(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    editor: Principal,
+    reviewer: Principal,
+) -> None:
+    """Breaks if a draft leaks into published reads or approval is not one atomic publish."""
+    service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+    before = await gateway.get_source("object", governed_region, principal=editor)
+    draft = await service.create_draft(region_name_change(before), principal=editor)
+    pending = await service.submit(draft.change_id, expected_version=1, principal=editor)
+
+    unchanged = await gateway.get_object(governed_region, principal=editor)
+    assert unchanged.name == "待治理区域"
+    assert (await service.get(pending.change_id, principal=editor)).status == "pending_review"
+
+    approved = await service.approve(
+        pending.change_id,
+        expected_request_version=2,
+        expected_target_version=before.version,
+        principal=reviewer,
+    )
+    changed = await gateway.get_source("object", governed_region, principal=editor)
+
+    assert (changed.payload["name"], changed.version) == ("华南大区", 2)
+    assert (approved.status, approved.version) == ("approved", 3)
+
+
+async def test_approval_rejects_stale_target_version_without_partial_write(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    editor: Principal,
+    reviewer: Principal,
+) -> None:
+    """Breaks if target/request version locks permit a partial stale publish."""
+    service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+    before = await gateway.get_source("object", governed_region, principal=editor)
+    draft = await service.create_draft(region_name_change(before), principal=editor)
+    pending = await service.submit(draft.change_id, expected_version=1, principal=editor)
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute(
+            """
+            UPDATE ontology.business_object
+            SET version = version + 1
+            WHERE tenant_id = 'tenant-a' AND object_id = %s
+            """,
+            (governed_region,),
+        )
+
+    with pytest.raises(StaleChangeVersionError):
+        await service.approve(
+            pending.change_id,
+            expected_request_version=2,
+            expected_target_version=before.version,
+            principal=reviewer,
+        )
+
+    unchanged = await gateway.get_source("object", governed_region, principal=editor)
+    stored_request = await service.get(pending.change_id, principal=editor)
+    assert (unchanged.payload["name"], unchanged.version) == ("待治理区域", 2)
+    assert (stored_request.status, stored_request.version) == ("pending_review", 2)
+
+
+async def test_change_requests_are_tenant_and_subject_isolated_until_review(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    editor: Principal,
+    reviewer: Principal,
+) -> None:
+    """Breaks if draft RLS leaks to another subject or pending review ignores approve scope."""
+    service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+    source = await gateway.get_source("object", governed_region, principal=editor)
+    draft = await service.create_draft(region_name_change(source), principal=editor)
+    unrelated_editor = Principal(
+        role="admin",
+        region=None,
+        subject="unrelated-editor",
+        tenant="tenant-a",
+        scopes=frozenset({"ontology:edit", "ontology:read"}),
+    )
+    tenant_b_reviewer = Principal(
+        role="admin",
+        region=None,
+        subject="tenant-b-reviewer",
+        tenant="tenant-b",
+        scopes=frozenset({"ontology:approve", "ontology:read"}),
+    )
+
+    with pytest.raises(LookupError):
+        await gateway.get_change(draft.change_id, principal=unrelated_editor)
+    with pytest.raises(LookupError):
+        await gateway.get_change(draft.change_id, principal=reviewer)
+    with pytest.raises(LookupError):
+        await gateway.get_change(draft.change_id, principal=tenant_b_reviewer)
+
+    pending = await service.submit(draft.change_id, expected_version=1, principal=editor)
+    reviewed = await gateway.get_change(pending.change_id, principal=reviewer)
+    assert (reviewed.status, reviewed.tenant_id) == ("pending_review", "tenant-a")
+
+
+async def test_south_reviewer_cannot_read_pending_east_change(
+    gateway: PostgresOntologyGateway,
+    pending_east_change,
+    south_reviewer: Principal,
+) -> None:
+    """Breaks if request SELECT policy checks reviewer scope but not target visibility."""
+    _, _, pending = pending_east_change
+
+    with pytest.raises(LookupError, match="Ontology change was not found"):
+        await gateway.get_change(pending.change_id, principal=south_reviewer)
+
+
+async def test_south_reviewer_cannot_reject_east_change_by_direct_update(
+    gateway: PostgresOntologyGateway,
+    pending_east_change,
+    south_reviewer: Principal,
+) -> None:
+    """Breaks if request UPDATE policy permits transitions on a hidden target."""
+    _, _, pending = pending_east_change
+    rejected = pending.model_copy(
+        update={
+            "status": "rejected",
+            "reviewed_by_subject": south_reviewer.subject,
+            "review_reason": "不在区域权限内",
+            "reviewed_at": pending.updated_at,
+            "version": pending.version + 1,
+        }
+    )
+
+    with pytest.raises(LookupError, match="Ontology change was not found"):
+        await gateway.update_change(
+            rejected,
+            expected_version=pending.version,
+            principal=south_reviewer,
+        )
+
+
+async def test_south_reviewer_cannot_approve_pending_east_change(
+    pending_east_change,
+    south_reviewer: Principal,
+) -> None:
+    """Breaks if approval can reach a target outside the reviewer's source visibility."""
+    service, source, pending = pending_east_change
+
+    with pytest.raises(LookupError):
+        await service.approve(
+            pending.change_id,
+            expected_request_version=pending.version,
+            expected_target_version=source.version,
+            principal=south_reviewer,
+        )
+
+
+async def test_south_reviewer_cannot_read_audit_for_east_change(
+    gateway: PostgresOntologyGateway,
+    pending_east_change,
+    south_reviewer: Principal,
+) -> None:
+    """Breaks if audit SELECT inherits request status but not target visibility."""
+    _, _, pending = pending_east_change
+
+    async with gateway._principal_transaction(south_reviewer) as connection:
+        count = (
+            await (
+                await connection.execute(
+                    "SELECT count(*) FROM ontology.change_audit WHERE change_id = %s",
+                    (pending.change_id,),
+                )
+            ).fetchone()
+        )[0]
+
+    assert count == 0
+
+
+async def test_change_request_insert_policy_rejects_target_hidden_from_author(
+    gateway: PostgresOntologyGateway,
+    editor: Principal,
+    reviewer: Principal,
+) -> None:
+    """Breaks if direct draft persistence can bypass target visibility."""
+    hidden = await gateway.get_source("object", "region:cn-east", principal=editor)
+    regional_author = Principal(
+        role="regional_manager",
+        region="华南",
+        subject="south-change-author",
+        tenant="tenant-a",
+        scopes=frozenset({"ontology:edit", "ontology:read"}),
+    )
+    request = OntologyChangeRequest(
+        target_kind="object",
+        target_id=hidden.target_id,
+        base_version=hidden.version,
+        proposed_payload=hidden.payload | {"name": "不应创建的华东草稿"},
+        reason="验证 INSERT 防御性可见性策略",
+        change_id=f"change-hidden-insert-{uuid4().hex}",
+        tenant_id="tenant-a",
+        created_by_subject=regional_author.subject,
+    )
+
+    try:
+        with pytest.raises(LookupError, match="unavailable"):
+            await gateway.create_change(request, principal=regional_author)
+        with pytest.raises(LookupError):
+            await gateway.get_change(request.change_id, principal=reviewer)
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute(
+                "DELETE FROM ontology.change_audit WHERE change_id = %s",
+                (request.change_id,),
+            )
+            connection.execute(
+                "DELETE FROM ontology.change_request WHERE change_id = %s",
+                (request.change_id,),
+            )
+
+
+async def test_regional_author_hidden_link_reference_never_becomes_reviewable_by_admin(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    reviewer: Principal,
+) -> None:
+    """Breaks if hidden proposed endpoints are deferred until an admin review."""
+    link_id = f"link:regional-preflight-{uuid4().hex}"
+    regional_author = Principal(
+        role="regional_manager",
+        region="华南",
+        subject="south-link-author",
+        tenant="tenant-a",
+        scopes=frozenset({"ontology:edit", "ontology:read"}),
+    )
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute(
+            """
+            INSERT INTO ontology.object_link
+                (tenant_id, link_id, link_type, source_object_id, target_object_id,
+                 valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign_active_in_region',
+                    'campaign:summer-2026', %s, DATE '2026-07-01', DATE '2026-07-31')
+            """,
+            (link_id, governed_region),
+        )
+    change_id = None
+    try:
+        service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+        source = await gateway.get_source("link", link_id, principal=regional_author)
+        draft = await service.create_draft(
+            CreateOntologyChange(
+                target_kind="link",
+                target_id=link_id,
+                base_version=source.version,
+                proposed_payload=source.payload | {"target_object_id": "region:cn-east"},
+                reason="尝试引用作者不可见的华东对象",
+            ),
+            principal=regional_author,
+        )
+        change_id = draft.change_id
+
+        with pytest.raises(LookupError, match="source"):
+            await service.submit(
+                draft.change_id,
+                expected_version=draft.version,
+                principal=regional_author,
+            )
+
+        assert (await service.get(draft.change_id, principal=regional_author)).status == "draft"
+        with pytest.raises(LookupError):
+            await gateway.get_change(draft.change_id, principal=reviewer)
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            if change_id is not None:
+                connection.execute(
+                    "DELETE FROM ontology.change_audit WHERE change_id = %s",
+                    (change_id,),
+                )
+                connection.execute(
+                    "DELETE FROM ontology.change_request WHERE change_id = %s",
+                    (change_id,),
+                )
+            connection.execute(
+                "DELETE FROM ontology.object_link WHERE link_id = %s",
+                (link_id,),
+            )
+
+
+async def test_duplicate_change_request_maps_constraint_to_sanitized_conflict(
+    gateway: PostgresOntologyGateway,
+    pending_east_change,
+    editor: Principal,
+) -> None:
+    """Breaks if a known uniqueness conflict leaks PostgreSQL exception details."""
+    _, _, pending = pending_east_change
+
+    with pytest.raises(StaleChangeVersionError) as error:
+        await gateway.create_change(pending, principal=editor)
+
+    assert str(error.value) == "ontology change conflicts with current data"
+
+
+async def test_deleting_change_request_cannot_cascade_delete_audit(
+    pending_east_change,
+) -> None:
+    """Breaks if deleting a request silently destroys its append-only history."""
+    _, _, pending = pending_east_change
+
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        before = connection.execute(
+            """
+            SELECT count(*) FROM ontology.change_audit
+            WHERE tenant_id = 'tenant-a' AND change_id = %s
+            """,
+            (pending.change_id,),
+        ).fetchone()[0]
+        with pytest.raises(ForeignKeyViolation):
+            connection.execute(
+                """
+                DELETE FROM ontology.change_request
+                WHERE tenant_id = 'tenant-a' AND change_id = %s
+                """,
+                (pending.change_id,),
+            )
+        after = connection.execute(
+            """
+            SELECT count(*) FROM ontology.change_audit
+            WHERE tenant_id = 'tenant-a' AND change_id = %s
+            """,
+            (pending.change_id,),
+        ).fetchone()[0]
+
+    assert before == after == 2
+
+
+async def test_publish_trigger_violation_rolls_back_target_request_and_audit(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    editor: Principal,
+    reviewer: Principal,
+) -> None:
+    """Breaks if a target trigger failure commits any part of publish."""
+    link_id = f"link:governance-rollback-{uuid4().hex}"
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute(
+            """
+            INSERT INTO ontology.object_link
+                (tenant_id, link_id, link_type, source_object_id, target_object_id,
+                 valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign_active_in_region',
+                    'campaign:summer-2026', %s, DATE '2026-07-01', DATE '2026-07-31')
+            """,
+            (link_id, governed_region),
+        )
+    try:
+        service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+        before = await gateway.get_source("object", governed_region, principal=editor)
+        invalid_payload = RegionObject(
+            object_type="region",
+            object_id=governed_region,
+            name="不应发布",
+            valid_from=date(2026, 8, 1),
+            valid_to=None,
+        ).model_dump()
+        draft = await service.create_draft(
+            CreateOntologyChange(
+                target_kind="object",
+                target_id=governed_region,
+                base_version=before.version,
+                proposed_payload=invalid_payload,
+                reason="验证数据库触发器回滚",
+            ),
+            principal=editor,
+        )
+        pending = await service.submit(draft.change_id, expected_version=1, principal=editor)
+
+        with pytest.raises(ValueError) as error:
+            await service.approve(
+                pending.change_id,
+                expected_request_version=2,
+                expected_target_version=before.version,
+                principal=reviewer,
+            )
+
+        assert str(error.value) == "Ontology change violates published constraints"
+
+        unchanged = await gateway.get_source("object", governed_region, principal=editor)
+        stored_request = await gateway.get_change(pending.change_id, principal=editor)
+        with psycopg.connect(ADMIN_DSN) as connection:
+            audit_count = connection.execute(
+                """
+                SELECT count(*) FROM ontology.change_audit
+                WHERE tenant_id = 'tenant-a' AND change_id = %s
+                """,
+                (pending.change_id,),
+            ).fetchone()[0]
+        assert (unchanged.payload["name"], unchanged.version) == ("待治理区域", 1)
+        assert (stored_request.status, stored_request.version) == ("pending_review", 2)
+        assert audit_count == 2
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute(
+                "DELETE FROM ontology.object_link WHERE tenant_id = 'tenant-a' AND link_id = %s",
+                (link_id,),
+            )
+
+
+async def test_visible_object_update_checks_rls_hidden_dependency_and_rolls_back(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    editor: Principal,
+    south_reviewer: Principal,
+) -> None:
+    """Breaks if the object trigger evaluates dependencies through caller-filtered RLS."""
+    suffix = uuid4().hex
+    campaign_id = f"campaign:hidden-dependency-{suffix}"
+    link_id = f"link:hidden-dependency-{suffix}"
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute(
+            """
+            INSERT INTO ontology.business_object
+                (tenant_id, object_id, object_type, name, valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign', '隐藏活动',
+                    DATE '2026-07-01', DATE '2026-07-31')
+            """,
+            (campaign_id,),
+        )
+        connection.execute(
+            """
+            INSERT INTO ontology.object_link
+                (tenant_id, link_id, link_type, source_object_id, target_object_id,
+                 valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign_active_in_region', %s, %s,
+                    DATE '2026-07-01', DATE '2026-07-31')
+            """,
+            (link_id, campaign_id, governed_region),
+        )
+    try:
+        service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+        before = await gateway.get_source("object", governed_region, principal=editor)
+        draft = await service.create_draft(
+            CreateOntologyChange(
+                target_kind="object",
+                target_id=governed_region,
+                base_version=before.version,
+                proposed_payload=RegionObject(
+                    object_type="region",
+                    object_id=governed_region,
+                    name="不应发布",
+                    valid_from=date(2026, 8, 1),
+                    valid_to=None,
+                ).model_dump(),
+                reason="隐藏依赖也必须受完整性保护",
+            ),
+            principal=editor,
+        )
+        pending = await service.submit(draft.change_id, expected_version=1, principal=editor)
+        assert await gateway.list_links(governed_region, principal=south_reviewer) == []
+
+        with pytest.raises(ValueError) as error:
+            await service.approve(
+                pending.change_id,
+                expected_request_version=2,
+                expected_target_version=before.version,
+                principal=south_reviewer,
+            )
+
+        assert str(error.value) == "Ontology change violates published constraints"
+        unchanged = await gateway.get_source("object", governed_region, principal=editor)
+        stored_request = await gateway.get_change(pending.change_id, principal=editor)
+        assert (unchanged.payload["name"], unchanged.version) == ("待治理区域", 1)
+        assert (stored_request.status, stored_request.version) == ("pending_review", 2)
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute(
+                "DELETE FROM ontology.object_link WHERE tenant_id = 'tenant-a' AND link_id = %s",
+                (link_id,),
+            )
+            connection.execute(
+                "DELETE FROM ontology.business_object WHERE tenant_id = 'tenant-a' AND object_id = %s",
+                (campaign_id,),
+            )
+
+
+async def test_hidden_proposed_link_endpoint_maps_no_data_found_to_safe_not_found(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    editor: Principal,
+    south_reviewer: Principal,
+) -> None:
+    """Breaks if a semantic trigger leaks PL/pgSQL NoDataFound details."""
+    link_id = f"link:hidden-proposed-endpoint-{uuid4().hex}"
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+        connection.execute(
+            """
+            INSERT INTO ontology.object_link
+                (tenant_id, link_id, link_type, source_object_id, target_object_id,
+                 valid_from, valid_to)
+            VALUES ('tenant-a', %s, 'campaign_active_in_region',
+                    'campaign:summer-2026', %s, DATE '2026-07-01', DATE '2026-07-31')
+            """,
+            (link_id, governed_region),
+        )
+    try:
+        service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+        before = await gateway.get_source("link", link_id, principal=editor)
+        draft = await service.create_draft(
+            CreateOntologyChange(
+                target_kind="link",
+                target_id=link_id,
+                base_version=before.version,
+                proposed_payload=before.payload | {"target_object_id": "region:cn-east"},
+                reason="验证隐藏端点错误净化",
+            ),
+            principal=editor,
+        )
+        pending = await service.submit(draft.change_id, expected_version=1, principal=editor)
+
+        with pytest.raises(LookupError) as error:
+            await service.approve(
+                pending.change_id,
+                expected_request_version=2,
+                expected_target_version=before.version,
+                principal=south_reviewer,
+            )
+
+        assert str(error.value) == "Ontology change references an unavailable source"
+        unchanged = await gateway.get_source("link", link_id, principal=editor)
+        stored_request = await gateway.get_change(pending.change_id, principal=editor)
+        assert (unchanged.payload["target_object_id"], unchanged.version) == (
+            governed_region,
+            1,
+        )
+        assert (stored_request.status, stored_request.version) == ("pending_review", 2)
+    finally:
+        with psycopg.connect(ADMIN_DSN, autocommit=True) as connection:
+            connection.execute(
+                "DELETE FROM ontology.object_link WHERE tenant_id = 'tenant-a' AND link_id = %s",
+                (link_id,),
+            )
+
+
+async def test_change_audit_is_complete_and_append_only_for_application_role(
+    gateway: PostgresOntologyGateway,
+    governed_region: str,
+    editor: Principal,
+    reviewer: Principal,
+) -> None:
+    """Breaks if audit transitions are missing, cross-tenant, or mutable by the app role."""
+    service = OntologyChangeService(gateway, member_exists=cube_member_exists)
+    before = await gateway.get_source("object", governed_region, principal=editor)
+    draft = await service.create_draft(region_name_change(before), principal=editor)
+    pending = await service.submit(draft.change_id, expected_version=1, principal=editor)
+    await service.approve(
+        pending.change_id,
+        expected_request_version=2,
+        expected_target_version=before.version,
+        principal=reviewer,
+    )
+
+    async with gateway._principal_transaction(editor) as connection:
+        rows = await (
+            await PostgresOntologyGateway._execute_dict(
+                connection,
+                """
+                SELECT transition, actor_subject, request_version, target_version,
+                       before_payload, after_payload
+                FROM ontology.change_audit
+                WHERE change_id = %s
+                ORDER BY request_version
+                """,
+                (draft.change_id,),
+            )
+        ).fetchall()
+
+    assert [(row["transition"], row["actor_subject"]) for row in rows] == [
+        ("draft", "ontology-editor"),
+        ("pending_review", "ontology-editor"),
+        ("approved", "ontology-reviewer"),
+    ]
+    assert rows[-1]["target_version"] == 2
+    assert rows[-1]["before_payload"]["name"] == "待治理区域"
+    assert rows[-1]["after_payload"]["name"] == "华南大区"
+
+    for statement in (
+        "UPDATE ontology.change_audit SET transition = 'draft' WHERE change_id = %s",
+        "DELETE FROM ontology.change_audit WHERE change_id = %s",
+    ):
+        with pytest.raises(InsufficientPrivilege):
+            async with gateway._principal_transaction(editor) as connection:
+                await connection.execute(statement, (draft.change_id,))
 
 
 async def test_campaign_review_is_idempotent_and_reconcilable(

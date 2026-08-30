@@ -511,7 +511,9 @@ async def test_hybrid_turn_does_not_publish_model_authored_causal_reply(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_hybrid_turn_cannot_publish_association_without_finalization(tmp_path):
+async def test_unfinalized_hybrid_turn_degrades_to_cube_only_without_publishing_association(
+    tmp_path,
+):
     store = SessionStore(tmp_path / "sessions.sqlite")
     runtime = AgentScopeRuntime(
         model=object(),
@@ -526,14 +528,18 @@ async def test_hybrid_turn_cannot_publish_association_without_finalization(tmp_p
 
     events = await collect(runtime, "活动是否导致销售变化？")
 
-    assert events[-1].kind == "failed"
-    assert events[-1].payload["code"] == "HYBRID_EVIDENCE_REQUIRED"
+    assert events[-1].kind == "completed"
+    assert events[-1].payload["answer"] == (
+        "本轮未形成经验证的跨系统关联；以下仅展示经过验证的 Cube 数据结果。"
+    )
+    assert "ontology_evidence" not in events[-1].payload
+    assert "hybrid_evidence" not in events[-1].payload
     assert "活动提前结束导致销售下降" not in str([event.payload for event in events])
-    assert store.load("thread-hybrid", PRINCIPAL).messages == []
+    assert store.load("thread-hybrid", PRINCIPAL).messages[-1]["content"] == events[-1].payload["answer"]
 
 
 @pytest.mark.asyncio
-async def test_hybrid_finalization_is_required_even_when_ontology_search_is_empty(
+async def test_empty_unfinalized_ontology_search_also_degrades_to_cube_only(
     tmp_path,
 ):
     runtime = AgentScopeRuntime(
@@ -555,8 +561,10 @@ async def test_hybrid_finalization_is_required_even_when_ontology_search_is_empt
 
     events = await collect(runtime, "未知活动是否导致销售变化？")
 
-    assert events[-1].kind == "failed"
-    assert events[-1].payload["code"] == "HYBRID_EVIDENCE_REQUIRED"
+    assert events[-1].kind == "completed"
+    assert "internal cube answer" not in events[-1].payload["answer"]
+    assert "ontology_evidence" not in events[-1].payload
+    assert "hybrid_evidence" not in events[-1].payload
     assert "未知活动导致了销售变化" not in str([event.payload for event in events])
 
 

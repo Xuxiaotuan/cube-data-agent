@@ -12,7 +12,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from app.actions.contracts import ActionRecord
 from app.actions.service import (
@@ -28,10 +28,28 @@ from app.audit import AuditStore
 from app.auth import Principal, create_cube_token, principal_from_request
 from app.config import MAX_QUESTION_LENGTH, Settings, get_settings
 from app.cube.capability import CubeCapability
+from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClient, CubeClientError
 from app.llm import build_chat_model
+from app.ontology.change_contracts import (
+    CreateOntologyChange,
+    OntologyChangeRequest,
+    OntologySource,
+    OntologySourceContext,
+    OntologySourceDetail,
+    OntologyTargetKind,
+)
+from app.ontology.change_service import (
+    ChangeAccessError,
+    InvalidChangeTransitionError,
+    MissingChangeIdentityError,
+    SelfApprovalError,
+    StaleChangeVersionError,
+)
+from app.ontology.contracts import NonEmptyStr, StrictContract
 from app.ontology.runtime import (
     OntologyActionServices,
+    OntologyMetadataUnavailableError,
     build_local_ontology_action_services,
 )
 from app.presentation import AnswerCard
@@ -45,6 +63,20 @@ class ActionCommandRequest(BaseModel):
     expected_version: int = Field(gt=0)
 
 
+class OntologySubmitRequest(StrictContract):
+    expected_version: int = Field(gt=0)
+
+
+class OntologyApproveRequest(StrictContract):
+    expected_request_version: int = Field(gt=0)
+    expected_target_version: int = Field(gt=0)
+
+
+class OntologyRejectRequest(StrictContract):
+    expected_version: int = Field(gt=0)
+    review_reason: NonEmptyStr
+
+
 _PUBLIC_ACTION_FIELDS = {
     "action_id",
     "action_type",
@@ -55,10 +87,114 @@ _PUBLIC_ACTION_FIELDS = {
     "version",
 }
 
+_PUBLIC_ONTOLOGY_SOURCE_FIELDS = {
+    "kind",
+    "target_id",
+    "version",
+    "payload",
+}
+_PUBLIC_ONTOLOGY_CHANGE_FIELDS = {
+    "change_id",
+    "target_kind",
+    "target_id",
+    "base_version",
+    "proposed_payload",
+    "reason",
+    "source_run_id",
+    "source_evidence_id",
+    "status",
+    "created_by_subject",
+    "reviewed_by_subject",
+    "review_reason",
+    "created_at",
+    "updated_at",
+    "submitted_at",
+    "reviewed_at",
+    "impact_preview",
+    "version",
+}
+_ONTOLOGY_TARGET_KIND_ADAPTER = TypeAdapter(OntologyTargetKind)
+
 
 def _public_action(value: Any) -> dict[str, Any]:
     action = ActionRecord.model_validate(value)
     return action.model_dump(mode="json", include=_PUBLIC_ACTION_FIELDS)
+
+
+def _public_ontology_source(value: Any) -> dict[str, Any]:
+    source = OntologySource.model_validate(value)
+    return source.model_dump(mode="json", include=_PUBLIC_ONTOLOGY_SOURCE_FIELDS)
+
+
+def _public_ontology_source_detail(value: Any) -> dict[str, Any]:
+    source = OntologySourceDetail.model_validate(value)
+    return source.model_dump(mode="json")
+
+
+def _public_ontology_change(value: Any) -> dict[str, Any]:
+    change = OntologyChangeRequest.model_validate(value)
+    return change.model_dump(mode="json", include=_PUBLIC_ONTOLOGY_CHANGE_FIELDS)
+
+
+def _ontology_source_detail(
+    source: OntologySource,
+    visible_sources: list[OntologySource],
+) -> OntologySourceDetail:
+    payload = source.payload
+    if source.kind == "object":
+        anchor_ids = {payload["object_id"]}
+    elif source.kind == "link":
+        anchor_ids = {payload["source_object_id"], payload["target_object_id"]}
+    elif source.kind == "event":
+        anchor_ids = {payload["campaign_id"]}
+    elif source.kind == "binding":
+        anchor_ids = {payload["object_id"]}
+    else:
+        anchor_ids = set()
+
+    links = [
+        item
+        for item in visible_sources
+        if item.kind == "link"
+        and {
+            item.payload["source_object_id"],
+            item.payload["target_object_id"],
+        }
+        & anchor_ids
+    ]
+    object_ids = set(anchor_ids)
+    for item in links:
+        object_ids.update(
+            (item.payload["source_object_id"], item.payload["target_object_id"])
+        )
+    context = OntologySourceContext(
+        objects=sorted(
+            (
+                item
+                for item in visible_sources
+                if item.kind == "object" and item.payload["object_id"] in object_ids
+            ),
+            key=lambda item: item.target_id,
+        ),
+        links=sorted(links, key=lambda item: item.target_id),
+        events=sorted(
+            (
+                item
+                for item in visible_sources
+                if item.kind == "event" and item.payload["campaign_id"] in object_ids
+            ),
+            key=lambda item: item.target_id,
+        ),
+        bindings=sorted(
+            (
+                item
+                for item in visible_sources
+                if item.kind == "binding" and item.payload["object_id"] in object_ids
+            ),
+            key=lambda item: item.target_id,
+        ),
+    )
+    return OntologySourceDetail(**source.model_dump(), context=context)
 
 
 def _public_action_proposal(value: Any) -> dict[str, Any] | None:
@@ -111,6 +247,7 @@ async def build_ontology_action_services(
         (
             services.ontology_capability is not None,
             services.action_service is not None,
+            services.change_service is not None,
             callable(getattr(services.lifecycle, "probe", None)),
             callable(getattr(services.lifecycle, "close", None)),
         )
@@ -121,6 +258,31 @@ async def build_ontology_action_services(
 
 def sse(event: str, data: dict) -> str:
     return encode_sse(event, data)
+
+
+def _build_cube_member_exists(settings: Settings, cube_client: CubeClient):
+    system_principal = Principal(
+        role="admin",
+        region=None,
+        subject="system:ontology-governance",
+        tenant="system",
+    )
+
+    async def member_exists(member_id: str) -> bool:
+        view, separator, member_name = member_id.partition(".")
+        if not separator or not view or not member_name:
+            return False
+        try:
+            token = create_cube_token(settings, system_principal)
+            with cube_client.token_context(token):
+                catalog = SemanticCatalog.from_meta(await cube_client.get_meta())
+            return catalog.has_member(view, member_id)
+        except Exception:
+            raise OntologyMetadataUnavailableError(
+                "Cube metadata is unavailable"
+            ) from None
+
+    return member_exists
 
 
 @asynccontextmanager
@@ -140,7 +302,10 @@ async def lifespan(app: FastAPI):
         audit_store = AuditStore("data/audit.sqlite")
         ontology_actions = None
         try:
-            ontology_actions = await build_local_ontology_action_services(settings)
+            ontology_actions = await build_local_ontology_action_services(
+                settings,
+                member_exists=_build_cube_member_exists(settings, cube_client),
+            )
             await ontology_actions.probe()
             ontology_capability = ontology_actions.ontology_capability
             action_service = ontology_actions.action_service
@@ -155,6 +320,7 @@ async def lifespan(app: FastAPI):
             app.state.cube_client = cube_client
             app.state.ontology_capability = ontology_capability
             app.state.action_service = action_service
+            app.state.ontology_change_service = ontology_actions.change_service
             app.state.ontology_action_services = ontology_actions
             app.state.audit = audit_store
             yield
@@ -167,6 +333,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Cube Data Agent", version="0.2.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def ontology_write_run_id(request: Request, call_next):
+    run_id = None
+    if request.method == "POST" and request.url.path.startswith(
+        "/ontology/change-requests"
+    ):
+        run_id = f"ontology_run_{uuid4().hex}"
+    response = await call_next(request)
+    if run_id is not None:
+        response.headers["X-Run-ID"] = run_id
+    return response
+
+
 app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 
@@ -232,7 +413,10 @@ async def readyz(request: Request):
 
 @app.get("/config", include_in_schema=False)
 async def public_config():
-    return {"max_question_length": MAX_QUESTION_LENGTH}
+    return {
+        "max_question_length": MAX_QUESTION_LENGTH,
+        "development_identity_enabled": get_settings().allow_dev_admin,
+    }
 
 
 def _action_service(request: Request):
@@ -240,6 +424,244 @@ def _action_service(request: Request):
     if service is None:
         raise HTTPException(status_code=503, detail="action service unavailable")
     return service
+
+
+def _ontology_change_service(request: Request):
+    service = getattr(request.app.state, "ontology_change_service", None)
+    if service is None:
+        raise HTTPException(status_code=503, detail="ontology governance unavailable")
+    return service
+
+
+def _verified_ontology_principal(request: Request, *, required_scope: str) -> Principal:
+    try:
+        principal = principal_from_request(request)
+    except Exception:
+        raise HTTPException(status_code=401, detail="ontology identity invalid") from None
+    if (
+        not principal.subject
+        or principal.subject != principal.subject.strip()
+        or not principal.tenant
+        or principal.tenant != principal.tenant.strip()
+    ):
+        raise HTTPException(status_code=401, detail="ontology identity invalid")
+    if required_scope not in principal.scopes:
+        raise HTTPException(status_code=403, detail="ontology scope required")
+    return principal
+
+
+async def _validated_ontology_body(request: Request, contract: type[BaseModel]):
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=422, detail="ontology validation failed") from None
+    except Exception:
+        raise HTTPException(status_code=500, detail="ontology request failed") from None
+    try:
+        return contract.model_validate(payload)
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="ontology validation failed") from None
+
+
+def _validated_ontology_target_kind(value: str | None):
+    if value is None:
+        return None
+    try:
+        return _ONTOLOGY_TARGET_KIND_ADAPTER.validate_python(value)
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="ontology validation failed") from None
+
+
+def _raise_ontology_operation_error(
+    error: Exception,
+    *,
+    hidden_lookup: bool = False,
+    business_validation: bool = False,
+) -> None:
+    if isinstance(error, OntologyMetadataUnavailableError):
+        raise HTTPException(status_code=503, detail="ontology metadata unavailable") from None
+    if isinstance(error, MissingChangeIdentityError):
+        raise HTTPException(status_code=401, detail="ontology identity invalid") from None
+    if isinstance(error, SelfApprovalError):
+        raise HTTPException(status_code=403, detail="ontology review forbidden") from None
+    if isinstance(error, ChangeAccessError) or (
+        hidden_lookup and isinstance(error, LookupError)
+    ):
+        raise HTTPException(status_code=404, detail="ontology resource unavailable") from None
+    if isinstance(error, (StaleChangeVersionError, InvalidChangeTransitionError)):
+        raise HTTPException(status_code=409, detail="ontology change conflict") from None
+    if business_validation and isinstance(error, ValueError):
+        raise HTTPException(status_code=422, detail="ontology validation failed") from None
+    raise HTTPException(status_code=500, detail="ontology request failed") from None
+
+
+def _raise_ontology_projection_error() -> None:
+    raise HTTPException(status_code=500, detail="ontology request failed") from None
+
+
+@app.get("/ontology/catalog")
+async def get_ontology_catalog(
+    request: Request,
+    kind: str | None = None,
+):
+    principal = _verified_ontology_principal(request, required_scope="ontology:read")
+    service = _ontology_change_service(request)
+    target_kind = _validated_ontology_target_kind(kind)
+    try:
+        sources = await service.gateway.list_sources(target_kind, principal=principal)
+    except Exception as error:
+        _raise_ontology_operation_error(error)
+    try:
+        return [_public_ontology_source(source) for source in sources]
+    except Exception:
+        _raise_ontology_projection_error()
+
+
+@app.get("/ontology/sources/{kind}/{target_id:path}")
+async def get_ontology_source(
+    kind: str,
+    target_id: str,
+    request: Request,
+):
+    principal = _verified_ontology_principal(request, required_scope="ontology:read")
+    service = _ontology_change_service(request)
+    target_kind = _validated_ontology_target_kind(kind)
+    try:
+        source = await service.gateway.get_source(
+            target_kind,
+            target_id,
+            principal=principal,
+        )
+        visible_sources = await service.gateway.list_sources(None, principal=principal)
+    except Exception as error:
+        _raise_ontology_operation_error(error, hidden_lookup=True)
+    try:
+        return _public_ontology_source_detail(
+            _ontology_source_detail(source, visible_sources)
+        )
+    except Exception:
+        _raise_ontology_projection_error()
+
+
+@app.get("/ontology/change-requests/{change_id}")
+async def get_ontology_change(change_id: str, request: Request):
+    principal = _verified_ontology_principal(request, required_scope="ontology:read")
+    service = _ontology_change_service(request)
+    try:
+        change = await service.get(change_id, principal=principal)
+    except Exception as error:
+        _raise_ontology_operation_error(error, hidden_lookup=True)
+    try:
+        return _public_ontology_change(change)
+    except Exception:
+        _raise_ontology_projection_error()
+
+
+@app.post("/ontology/change-requests", status_code=201)
+async def create_ontology_change(
+    request: Request,
+):
+    principal = _verified_ontology_principal(request, required_scope="ontology:edit")
+    service = _ontology_change_service(request)
+    body = await _validated_ontology_body(request, CreateOntologyChange)
+    try:
+        change = await service.create_draft(body, principal=principal)
+    except Exception as error:
+        _raise_ontology_operation_error(
+            error,
+            hidden_lookup=True,
+            business_validation=True,
+        )
+    try:
+        return _public_ontology_change(change)
+    except Exception:
+        _raise_ontology_projection_error()
+
+
+@app.post("/ontology/change-requests/{change_id}/submit")
+async def submit_ontology_change(
+    change_id: str,
+    request: Request,
+):
+    principal = _verified_ontology_principal(request, required_scope="ontology:edit")
+    service = _ontology_change_service(request)
+    body = await _validated_ontology_body(request, OntologySubmitRequest)
+    try:
+        change = await service.submit(
+            change_id,
+            expected_version=body.expected_version,
+            principal=principal,
+        )
+    except Exception as error:
+        _raise_ontology_operation_error(
+            error,
+            hidden_lookup=True,
+            business_validation=True,
+        )
+    try:
+        return _public_ontology_change(change)
+    except Exception:
+        _raise_ontology_projection_error()
+
+
+@app.post("/ontology/change-requests/{change_id}/approve")
+async def approve_ontology_change(
+    change_id: str,
+    request: Request,
+):
+    principal = _verified_ontology_principal(
+        request,
+        required_scope="ontology:approve",
+    )
+    service = _ontology_change_service(request)
+    body = await _validated_ontology_body(request, OntologyApproveRequest)
+    try:
+        change = await service.approve(
+            change_id,
+            expected_request_version=body.expected_request_version,
+            expected_target_version=body.expected_target_version,
+            principal=principal,
+        )
+    except Exception as error:
+        _raise_ontology_operation_error(
+            error,
+            hidden_lookup=True,
+            business_validation=True,
+        )
+    try:
+        return _public_ontology_change(change)
+    except Exception:
+        _raise_ontology_projection_error()
+
+
+@app.post("/ontology/change-requests/{change_id}/reject")
+async def reject_ontology_change(
+    change_id: str,
+    request: Request,
+):
+    principal = _verified_ontology_principal(
+        request,
+        required_scope="ontology:approve",
+    )
+    service = _ontology_change_service(request)
+    body = await _validated_ontology_body(request, OntologyRejectRequest)
+    try:
+        change = await service.reject(
+            change_id,
+            expected_version=body.expected_version,
+            review_reason=body.review_reason,
+            principal=principal,
+        )
+    except Exception as error:
+        _raise_ontology_operation_error(
+            error,
+            hidden_lookup=True,
+            business_validation=True,
+        )
+    try:
+        return _public_ontology_change(change)
+    except Exception:
+        _raise_ontology_projection_error()
 
 
 def _action_audit(request: Request):

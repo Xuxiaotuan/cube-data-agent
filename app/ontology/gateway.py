@@ -6,6 +6,11 @@ from typing import Literal, Protocol, Self, runtime_checkable
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from app.auth import Principal
+from app.ontology.change_contracts import (
+    OntologyChangeRequest,
+    OntologySource,
+    OntologyTargetKind,
+)
 from app.ontology.contracts import (
     BusinessObject,
     DimensionBinding,
@@ -41,6 +46,52 @@ class CampaignReviewResult(BaseModel):
 
 @runtime_checkable
 class OntologyGateway(Protocol):
+    async def list_sources(
+        self,
+        target_kind: OntologyTargetKind | None = None,
+        *,
+        principal: Principal,
+    ) -> list[OntologySource]: ...
+
+    async def get_source(
+        self,
+        target_kind: OntologyTargetKind,
+        target_id: str,
+        *,
+        principal: Principal,
+    ) -> OntologySource: ...
+
+    async def create_change(
+        self,
+        request: OntologyChangeRequest,
+        *,
+        principal: Principal,
+    ) -> OntologyChangeRequest: ...
+
+    async def get_change(
+        self,
+        change_id: str,
+        *,
+        principal: Principal,
+    ) -> OntologyChangeRequest: ...
+
+    async def update_change(
+        self,
+        request: OntologyChangeRequest,
+        *,
+        expected_version: int,
+        principal: Principal,
+    ) -> OntologyChangeRequest: ...
+
+    async def publish_change(
+        self,
+        request: OntologyChangeRequest,
+        *,
+        expected_request_version: int,
+        expected_target_version: int,
+        principal: Principal,
+    ) -> OntologyChangeRequest: ...
+
     async def search_objects(
         self,
         query: str,

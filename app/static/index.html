@@ -17,21 +17,66 @@
         <div class="connection"><span></span>本地运行</div>
       </header>
 
-      <section id="conversation" class="conversation" aria-live="polite">
-        <article class="message assistant welcome">
-          <div class="avatar">AI</div>
-          <div class="bubble"><strong>你好，我可以帮你分析业务数据。</strong><br />试试：查询 2026 年 7 月销售额，或按区域拆分。</div>
-        </article>
+      <nav class="view-nav" aria-label="主导航">
+        <button id="conversation-nav" class="active" type="button" aria-controls="conversation-view" aria-selected="true">对话</button>
+        <button id="semantic-nav" type="button" aria-controls="semantic-workspace" aria-selected="false">业务语义</button>
+      </nav>
+
+      <section id="conversation-view">
+        <section id="conversation" class="conversation" aria-live="polite">
+          <article class="message assistant welcome">
+            <div class="avatar">AI</div>
+            <div class="bubble"><strong>你好，我可以帮你分析业务数据。</strong><br />试试：查询 2026 年 7 月销售额，或按区域拆分。</div>
+          </article>
+        </section>
+
+        <form id="composer" class="composer">
+          <label class="sr-only" for="question">输入问题</label>
+          <div class="question-wrap">
+            <textarea id="question" rows="2" maxlength="2000" placeholder="输入你的业务问题…" required></textarea>
+            <div id="question-counter" class="question-counter" aria-live="polite">0 / 2000</div>
+          </div>
+          <button type="submit" aria-label="发送问题">发送 <span>↗</span></button>
+        </form>
       </section>
 
-      <form id="composer" class="composer">
-        <label class="sr-only" for="question">输入问题</label>
-        <div class="question-wrap">
-          <textarea id="question" rows="2" maxlength="2000" placeholder="输入你的业务问题…" required></textarea>
-          <div id="question-counter" class="question-counter" aria-live="polite">0 / 2000</div>
+      <section id="semantic-workspace" class="semantic-workspace" hidden aria-labelledby="semantic-title">
+        <div class="workspace-heading">
+          <div>
+            <p class="eyebrow">ONTOLOGY GOVERNANCE</p>
+            <h2 id="semantic-title">业务语义</h2>
+            <p>查看已发布的业务对象、关系、事件与 Cube 绑定；修正需要审核后才会发布。</p>
+          </div>
+          <div id="ontology-request-status" class="workspace-status" role="status" aria-live="polite">选择类型以加载已发布语义。</div>
         </div>
-        <button type="submit" aria-label="发送问题">发送 <span>↗</span></button>
-      </form>
+        <div class="semantic-layout">
+          <aside class="semantic-catalog" aria-label="业务语义目录">
+            <div id="development-identity-field" class="development-identity-field" hidden>
+              <label for="development-identity">本地演示身份</label>
+              <select id="development-identity">
+                <option value="editor">编辑者</option>
+                <option value="reviewer">审核者</option>
+              </select>
+            </div>
+            <label for="ontology-kind">语义类型</label>
+            <select id="ontology-kind">
+              <option value="object">业务对象</option>
+              <option value="link">业务关系</option>
+              <option value="event">业务事件</option>
+              <option value="binding">Cube 绑定</option>
+              <option value="metric_reference">指标引用</option>
+            </select>
+            <button id="load-ontology-catalog" type="button" disabled>加载已发布语义</button>
+            <label for="ontology-review-change-id">审核请求 ID</label>
+            <input id="ontology-review-change-id" type="text" autocomplete="off" placeholder="输入 change ID" />
+            <button id="load-ontology-change" type="button" disabled>加载待审请求</button>
+            <div id="ontology-source-list" class="ontology-source-list" aria-live="polite"></div>
+          </aside>
+          <section id="semantic-detail" class="semantic-detail" aria-live="polite">
+            <p>从左侧选择一条已发布语义以查看详情。</p>
+          </section>
+        </div>
+      </section>
     </main>
 
     <aside id="source-drawer" class="drawer" aria-hidden="true">
@@ -39,8 +84,9 @@
       <p class="eyebrow">EVIDENCE</p>
       <h2>数据来源</h2>
       <pre id="source-content"></pre>
+      <div id="semantic-source-content"></div>
     </aside>
     <div id="drawer-backdrop" class="backdrop" hidden></div>
-    <script src="/static/app.js?v=10" defer></script>
+    <script src="/static/app.js?v=12" defer></script>
   </body>
 </html>

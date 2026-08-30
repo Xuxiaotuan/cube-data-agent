@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import httpx
+import jwt
 import pytest
 
 import app.api as api_module
@@ -21,6 +22,7 @@ from app.api import (
 )
 from app.cube.client import CubeClientError
 from app.auth import Principal
+from app.config import Settings
 
 
 def parse_sse(payload: str) -> list[tuple[str, dict]]:
@@ -31,6 +33,34 @@ def parse_sse(payload: str) -> list[tuple[str, dict]]:
         data = next(line.removeprefix("data: ") for line in lines if line.startswith("data: "))
         events.append((name, json.loads(data)))
     return events
+
+
+@pytest.mark.asyncio
+async def test_public_config_exposes_only_whether_local_development_identity_is_available(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        api_module,
+        "get_settings",
+        lambda: Settings(_env_file=None, app_env="development"),
+    )
+    development = await api_module.public_config()
+
+    monkeypatch.setattr(
+        api_module,
+        "get_settings",
+        lambda: Settings(_env_file=None, app_env="production"),
+    )
+    production = await api_module.public_config()
+
+    assert development == {
+        "max_question_length": 2000,
+        "development_identity_enabled": True,
+    }
+    assert production == {
+        "max_question_length": 2000,
+        "development_identity_enabled": False,
+    }
 
 
 class RecordingAudit:
@@ -111,6 +141,7 @@ def ontology_services(*, error=None):
     return OntologyActionServices(
         ontology_capability=object(),
         action_service=object(),
+        change_service=object(),
         lifecycle=RecordingOntologyLifecycle(error=error),
     )
 
@@ -149,7 +180,7 @@ def patch_lifespan_dependencies(monkeypatch, services):
     monkeypatch.setattr("app.api.AuditStore", lambda path: object())
     monkeypatch.setattr("app.api.AgentScopeRuntime", lambda **kwargs: object())
 
-    async def build_services(settings):
+    async def build_services(settings, *, member_exists):
         return services
 
     monkeypatch.setattr("app.api.build_local_ontology_action_services", build_services)
@@ -168,11 +199,62 @@ async def test_lifespan_probes_local_ontology_and_closes_it_on_shutdown(monkeypa
 
     async with lifespan(app):
         assert app.state.ontology_action_services is services
+        assert getattr(services, "change_service", None) is not None
+        assert app.state.ontology_change_service is services.change_service
         assert services.lifecycle.probe_calls == 1
         assert services.lifecycle.close_calls == 0
 
     assert services.lifecycle.close_calls == 1
     assert chat_model.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cube_member_validator_uses_fresh_metadata_under_stable_system_identity():
+    settings = SimpleNamespace(
+        cube_api_secret="cube-member-validator-secret-32-bytes-long",
+        cube_token_ttl_seconds=300,
+    )
+
+    class MetadataClient:
+        def __init__(self):
+            self.tokens = []
+            self.meta_calls = 0
+
+        @contextmanager
+        def token_context(self, token):
+            self.tokens.append(token)
+            yield
+
+        async def get_meta(self):
+            self.meta_calls += 1
+            members = (
+                [{"name": "sales.region"}]
+                if self.meta_calls == 1
+                else [{"name": "sales.product_category"}]
+            )
+            return {
+                "cubes": [
+                    {
+                        "name": "sales",
+                        "type": "view",
+                        "measures": [],
+                        "dimensions": members,
+                    }
+                ]
+            }
+
+    client = MetadataClient()
+    member_exists = api_module._build_cube_member_exists(settings, client)
+
+    assert await member_exists("sales.region") is True
+    assert await member_exists("sales.region") is False
+    assert client.meta_calls == 2
+    claims = [
+        jwt.decode(token, settings.cube_api_secret, algorithms=["HS256"])
+        for token in client.tokens
+    ]
+    assert {claim["sub"] for claim in claims} == {"system:ontology-governance"}
+    assert {claim["tenant"] for claim in claims} == {"system"}
 
 
 @pytest.mark.asyncio

@@ -480,6 +480,27 @@ def test_hybrid_pack_and_nested_evidence_are_immutable_after_validation():
         pack.cube_evidence.result_sets[0].rows[0]["sales.region"] = "华东"
 
 
+def test_corrected_ontology_source_changes_hybrid_without_changing_cube_bytes():
+    cube_evidence = _cube_evidence()
+    before = _compose(claims=[_association()], cube_evidence=cube_evidence)
+    corrected_region = _region().model_copy(update={"name": "华南大区"})
+    after = compose_hybrid_evidence(
+        **_pack_kwargs(
+            claims=[_association()],
+            cube_evidence=cube_evidence,
+            objects=[corrected_region, _campaign()],
+        )
+    )
+
+    assert before.ontology_objects[0].name == "华南"
+    assert after.ontology_objects[0].name == "华南大区"
+    assert (
+        after.cube_evidence.model_dump_json()
+        == before.cube_evidence.model_dump_json()
+    )
+    assert after.claims == before.claims
+
+
 def test_rejects_duplicate_query_evidence_identifiers():
     cube_evidence = _cube_evidence()
     cube_evidence.result_sets.append(cube_evidence.result_sets[0].model_copy(deep=True))

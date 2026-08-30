@@ -2,7 +2,7 @@
 
 这是一个 **AgentScope + Cube + PostgreSQL Palantir-style Local Ontology POC**。
 
-用户只有一个对话入口。AgentScope ReActAgent 可以直接回答普通问题，也可以自主调用团队工具。Cube 是分析指标和数字的唯一入口；Local Ontology 管理业务对象、关系、事件、Cube Binding 和受控 Action。模型不生成 SQL，普通问答也不会被强制路由到 Cube。
+用户从对话或业务语义工作区进入。AgentScope ReActAgent 可以直接回答普通问题，也可以自主调用受控团队工具，其中 Ontology 工具只读。Cube 是分析指标和数字的唯一入口；Local Ontology 管理已发布的业务对象、关系、事件、Cube Binding 和受控 Action。模型不生成 SQL，普通问答也不会被强制路由到 Cube。
 
 ## 架构
 
@@ -64,6 +64,17 @@ Local Ontology 只访问 `ontology` schema。专用 `ontology_app` 角色不是 
 
 联合分析可以证明数字事实、时间重叠和业务关联，但不会把相关性写成已证实因果。Fact 和 Association 不接受模型自由文本，而是由 `fact_kind`、`relationship_kind` 和证据引用确定性生成；Hypothesis 与 Recommendation 始终分别显示为“待确认假设”和“建议”。EvidencePack 支持 Query、Result 和确定性计算回放；Hybrid Evidence 支持 Claim 到 Cube 行、对象和事件的引用，但不等同于自然语言逐句 Provenance，也不会公开模型私有思维链。
 
+## 业务语义治理
+
+```text
+对话来源 -> 业务语义详情 -> 修订草稿 -> 审核发布
+        -> 重新提问 -> 新 Hybrid Evidence -> 新结构化结论
+```
+
+草稿和待审核修订不会进入 AgentScope 检索或 Hybrid Evidence。编辑者通过签名 JWT 创建并提交修订，独立审核者批准后原子发布新版本；用户重新提问才会基于新证据生成新结论。来源 ID 保留在 AnswerCard 中，可直接打开业务语义详情。
+
+如果 Agent 同时读取 Cube 与 Ontology、但没有完成 `finalize_hybrid_analysis`，系统不会发布模型生成的关联或因果判断，而是降级为仅展示已验证的 Cube 结果。
+
 ## 网页输出
 
 ![数据回答、图表、表格、来源与执行轨迹](docs/assets/readme-data-trace-example.png)
@@ -97,6 +108,7 @@ Local Ontology 只访问 `ontology` schema。专用 `ontology_app` 角色不是 
 - `POST /actions/{id}/cancel` 需要 `action:cancel`。
 - `POST /actions/{id}/reconcile` 需要 `action:reconcile`。
 - Tenant、创建者身份、乐观版本和 PostgreSQL 幂等键共同约束 Action；Agent 没有确认工具。
+- Ontology 读取需要 `ontology:read`，修订草稿与提交需要 `ontology:edit`，批准或拒绝需要 `ontology:approve`；作者不能审核自己的修订，治理命令不会注册为 Agent 工具。
 
 这里的 HS256 JWT 是 POC 身份边界，不包含企业 OIDC 登录、密钥轮换或 IdP 集成。网页 Token 只保存在当前页面内存，刷新后丢失。
 
@@ -108,16 +120,18 @@ python -m pip install -e '.[dev]'
 cp .env.example .env
 # 在本地 .env 填写 DEEPSEEK_API_KEY，不要提交密钥
 docker compose up -d
-uvicorn app.api:app --host 127.0.0.1 --port 8000
+APP_ENV=development uvicorn app.api:app --host 127.0.0.1 --port 8000
 ```
 
-首次创建 PostgreSQL volume 时，Compose 会自动执行两个初始化脚本。已有 volume 不会重新执行新增脚本，需要显式应用幂等迁移；应用会要求 Local Ontology schema v2，缺少完整约束的旧 volume 不会通过 readiness：
+首次创建 PostgreSQL volume 时，Compose 会自动执行两个初始化脚本。已有 volume 不会重新执行新增脚本，需要显式应用幂等迁移；应用会要求 Local Ontology schema v3，缺少完整约束的旧 volume 不会通过 readiness：
 
 ```bash
 docker compose exec -T postgres psql -U analytics -d analytics < data/local_ontology.sql
 ```
 
 服务地址：Web/API `localhost:8000`、Cube API `localhost:4000`、PostgreSQL `localhost:5432`。`GET /healthz` 只表示进程存活；`GET /readyz` 会真实探测 Cube 和 Local Ontology，任何一项失败都返回 HTTP 503。
+
+`APP_ENV=development` 时，业务语义页面显示“编辑者 / 审核者”本地演示身份切换；生产模式不会暴露该入口，仍必须由登录集成注入签名 Bearer Token。
 
 `.env.example` 和 Compose 中的数据库密码只用于本机演示，PostgreSQL 与 Cube 端口只绑定 `127.0.0.1`。业务事件日期按 `Asia/Shanghai` 解释。实际部署必须使用 secret manager 和正式 migration。ActionStore、AuditStore 和 SessionStore 当前仍是 SQLite，不适合作为多进程或多副本生产存储。
 
@@ -131,6 +145,7 @@ conda run -n xxt ruff check .
 conda run -n xxt python -m compileall -q app tests
 node --check app/static/app.js
 node tests/static_app_action_test.mjs
+node tests/static_ontology_governance_test.mjs
 uv lock --check
 docker compose config --quiet
 ```
@@ -142,6 +157,7 @@ RUN_LOCAL_ONTOLOGY_EVALS=1 conda run -n xxt pytest -q \
   tests/test_postgres_ontology_gateway.py \
   tests/test_ontology_runtime.py \
   tests/test_api.py \
+  tests/test_ontology_governance_api.py \
   tests/test_local_ontology_verification.py \
   tests/evals/test_local_ontology_vertical.py \
   tests/evals/test_l5_vertical_slice.py \
@@ -155,19 +171,6 @@ RUN_LOCAL_ONTOLOGY_EVALS=1 conda run -n xxt pytest -q \
 RUN_LIVE_LLM_EVALS=1 RUN_LOCAL_ONTOLOGY_EVALS=1 \
   conda run -n xxt pytest -q -rx tests/evals/test_local_ontology_live_llm.py
 ```
-
-本轮实测结果（2026-08-30）：
-
-| 证据层级 | 结果 |
-|---|---|
-| 默认离线套件 | `317 passed, 50 skipped` |
-| 真实 PostgreSQL/Cube/ASGI-SSE focused 套件 | `56 passed` |
-| Ruff、compileall、JS 语法与前端行为测试 | 通过 |
-| lock、Compose、冻结路径、diff 与密钥扫描 | 通过 |
-| 标准 uvicorn `/readyz` | HTTP 200；Cube、Ontology、Actions 均为 `ok` |
-| 真实 DeepSeek 自主 Hybrid | `1 failed`，能力仍为 `evidence_incomplete` |
-
-本轮真实 DeepSeek 调用了 Cube 和 Local Ontology，也没有发起 Action，但 Cube Query 和 Hybrid Evidence 都出现了失败步骤，最终终止为 `TOOL_CONTRACT_INPUT`。测试不会再把 Cube、Schema 或内部 Validator 回归归类为预期 XFAIL，因此本轮结果如实记为失败。真实模型自主 Hybrid 完成仍是 `evidence_incomplete`；确定性 PostgreSQL/Cube/lifespan/HTTP-SSE 证据不能升级成该能力已经完成。
 
 GitHub Actions 只执行 locked install、默认离线 pytest 和 Ruff；它不启动真实容器，也不调用外部模型。
 
@@ -190,4 +193,4 @@ GitHub Actions 只执行 locked install、默认离线 pytest 和 Ruff；它不�
 - Cube Workflow 中的业务 Skill 是受控分析 Recipe，不是顶层对话 Router；其他团队能力应注册为 AgentScope Tool。
 - 公共 SSE 是 POC 协议；正式对外版本化、分布式持久化、完整认证、监控和高可用不在当前实现内。
 
-当前设计说明：[Local Ontology Design](docs/superpowers/specs/2026-08-30-local-ontology-design.md)。
+当前设计说明：[Local Ontology Design](docs/superpowers/specs/2026-08-30-local-ontology-design.md) 与 [Ontology Governance Workbench Design](docs/superpowers/specs/2026-08-30-ontology-governance-workbench-design.md)。

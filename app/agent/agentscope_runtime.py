@@ -301,6 +301,7 @@ class AgentScopeRuntime:
             needs_clarification = bool(
                 cube_result is not None and cube_result.get("needs_clarification")
             )
+            hybrid_degraded_to_cube = False
             if needs_clarification:
                 answer = str(cube_result.get("answer") or "请补充查询条件。")
                 yield RuntimeEvent("text_delta", {"text": answer})
@@ -310,16 +311,10 @@ class AgentScopeRuntime:
                     and capability_state.used_ontology_capability()
                     and capability_state.hybrid_evidence is None
                 ):
-                    active_step = None
-                    yield RuntimeEvent(
-                        "failed",
-                        {
-                            "code": "HYBRID_EVIDENCE_REQUIRED",
-                            "message": "联合分析证据未通过验证，无法生成结论。",
-                        },
-                    )
-                    return
-                if capability_state.hybrid_evidence is not None:
+                    hybrid_degraded_to_cube = True
+                    answer = "本轮未形成经验证的跨系统关联；以下仅展示经过验证的 Cube 数据结果。"
+                    yield RuntimeEvent("text_delta", {"text": answer})
+                elif capability_state.hybrid_evidence is not None:
                     answer = render_hybrid_answer(capability_state.hybrid_evidence)
                     yield RuntimeEvent("text_delta", {"text": answer})
                 else:
@@ -356,7 +351,7 @@ class AgentScopeRuntime:
                 "capabilities_used": capabilities_used,
                 "capability_ledger": capability_state.ledger,
             }
-            if capability_state.has_ontology_evidence():
+            if capability_state.has_ontology_evidence() and not hybrid_degraded_to_cube:
                 completed["ontology_evidence"] = capability_state.ontology_evidence()
             if capability_state.hybrid_evidence is not None:
                 completed["hybrid_evidence"] = self._jsonable(capability_state.hybrid_evidence)

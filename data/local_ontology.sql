@@ -123,6 +123,74 @@ CREATE TABLE IF NOT EXISTS ontology.campaign_review (
         REFERENCES ontology.business_object (tenant_id, object_id)
 );
 
+ALTER TABLE ontology.business_object
+    ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0);
+ALTER TABLE ontology.object_link
+    ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0);
+ALTER TABLE ontology.business_event
+    ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0);
+ALTER TABLE ontology.dimension_binding
+    ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0);
+ALTER TABLE ontology.metric_reference
+    ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0);
+
+CREATE TABLE IF NOT EXISTS ontology.change_request (
+    tenant_id TEXT NOT NULL,
+    change_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN (
+        'object', 'link', 'event', 'binding', 'metric_reference'
+    )),
+    target_id TEXT NOT NULL,
+    base_version INTEGER NOT NULL CHECK (base_version > 0),
+    proposed_payload JSONB NOT NULL CHECK (jsonb_typeof(proposed_payload) = 'object'),
+    reason TEXT NOT NULL CHECK (btrim(reason) <> ''),
+    source_run_id TEXT,
+    source_evidence_id TEXT,
+    status TEXT NOT NULL CHECK (status IN (
+        'draft', 'pending_review', 'approved', 'rejected'
+    )),
+    created_by_subject TEXT NOT NULL CHECK (btrim(created_by_subject) <> ''),
+    reviewed_by_subject TEXT,
+    review_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    submitted_at TIMESTAMPTZ,
+    reviewed_at TIMESTAMPTZ,
+    version INTEGER NOT NULL CHECK (version > 0),
+    PRIMARY KEY (tenant_id, change_id)
+);
+
+CREATE TABLE IF NOT EXISTS ontology.change_audit (
+    tenant_id TEXT NOT NULL,
+    change_id TEXT NOT NULL,
+    request_version INTEGER NOT NULL CHECK (request_version > 0),
+    target_kind TEXT NOT NULL CHECK (target_kind IN (
+        'object', 'link', 'event', 'binding', 'metric_reference'
+    )),
+    target_id TEXT NOT NULL,
+    transition TEXT NOT NULL CHECK (transition IN (
+        'draft', 'pending_review', 'approved', 'rejected'
+    )),
+    actor_subject TEXT NOT NULL CHECK (btrim(actor_subject) <> ''),
+    target_version INTEGER NOT NULL CHECK (target_version > 0),
+    before_payload JSONB,
+    after_payload JSONB NOT NULL CHECK (jsonb_typeof(after_payload) = 'object'),
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, change_id, request_version),
+    CONSTRAINT change_audit_request_fk FOREIGN KEY (tenant_id, change_id)
+        REFERENCES ontology.change_request (tenant_id, change_id) ON DELETE RESTRICT,
+    CHECK (before_payload IS NULL OR jsonb_typeof(before_payload) = 'object')
+);
+
+ALTER TABLE ontology.change_audit
+    DROP CONSTRAINT IF EXISTS change_audit_tenant_id_change_id_fkey;
+ALTER TABLE ontology.change_audit
+    DROP CONSTRAINT IF EXISTS change_audit_request_fk;
+ALTER TABLE ontology.change_audit
+    ADD CONSTRAINT change_audit_request_fk
+    FOREIGN KEY (tenant_id, change_id)
+    REFERENCES ontology.change_request (tenant_id, change_id) ON DELETE RESTRICT;
+
 CREATE INDEX IF NOT EXISTS idx_business_object_tenant_name
     ON ontology.business_object (tenant_id, name);
 CREATE INDEX IF NOT EXISTS idx_object_link_tenant_source
@@ -131,6 +199,45 @@ CREATE INDEX IF NOT EXISTS idx_business_event_tenant_campaign
     ON ontology.business_event (tenant_id, campaign_id, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_dimension_binding_tenant_object
     ON ontology.dimension_binding (tenant_id, object_id);
+CREATE INDEX IF NOT EXISTS idx_change_request_tenant_status
+    ON ontology.change_request (tenant_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_change_request_tenant_target
+    ON ontology.change_request (tenant_id, target_kind, target_id);
+CREATE INDEX IF NOT EXISTS idx_change_audit_tenant_target
+    ON ontology.change_audit (tenant_id, target_kind, target_id, occurred_at);
+
+CREATE OR REPLACE FUNCTION ontology.change_target_is_visible(
+    requested_kind TEXT,
+    requested_id TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = pg_catalog, ontology
+AS $$
+    SELECT CASE requested_kind
+        WHEN 'object' THEN EXISTS (
+            SELECT 1 FROM ontology.business_object WHERE object_id = requested_id
+        )
+        WHEN 'link' THEN EXISTS (
+            SELECT 1 FROM ontology.object_link WHERE link_id = requested_id
+        )
+        WHEN 'event' THEN EXISTS (
+            SELECT 1 FROM ontology.business_event WHERE event_id = requested_id
+        )
+        WHEN 'binding' THEN EXISTS (
+            SELECT 1 FROM ontology.dimension_binding WHERE binding_id = requested_id
+        )
+        WHEN 'metric_reference' THEN EXISTS (
+            SELECT 1 FROM ontology.metric_reference WHERE metric_id = requested_id
+        )
+        ELSE FALSE
+    END
+$$;
+
+REVOKE ALL ON FUNCTION ontology.change_target_is_visible(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ontology.change_target_is_visible(TEXT, TEXT) TO ontology_app;
 
 CREATE OR REPLACE FUNCTION ontology.validate_object_link_semantics()
 RETURNS TRIGGER
@@ -239,6 +346,8 @@ FOR EACH ROW EXECUTE FUNCTION ontology.validate_dimension_binding_semantics();
 CREATE OR REPLACE FUNCTION ontology.validate_business_object_update_semantics()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, ontology
 AS $$
 BEGIN
     IF NEW.tenant_id <> OLD.tenant_id OR NEW.object_id <> OLD.object_id THEN
@@ -308,6 +417,9 @@ BEGIN
 END
 $$;
 
+ALTER FUNCTION ontology.validate_business_object_update_semantics() OWNER TO analytics;
+REVOKE ALL ON FUNCTION ontology.validate_business_object_update_semantics() FROM PUBLIC;
+
 DROP TRIGGER IF EXISTS business_object_update_semantics ON ontology.business_object;
 CREATE TRIGGER business_object_update_semantics
 BEFORE UPDATE ON ontology.business_object
@@ -320,6 +432,8 @@ ALTER TABLE ontology.dimension_binding ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ontology.metric_reference ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ontology.object_grant ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ontology.campaign_review ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ontology.change_request ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ontology.change_audit ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS business_object_access ON ontology.business_object;
 CREATE POLICY business_object_access ON ontology.business_object
@@ -392,6 +506,214 @@ CREATE POLICY metric_reference_access ON ontology.metric_reference
     FOR SELECT TO ontology_app
     USING (tenant_id = current_setting('ontology.tenant_id', true));
 
+DROP POLICY IF EXISTS business_object_publish ON ontology.business_object;
+CREATE POLICY business_object_publish ON ontology.business_object
+    FOR UPDATE TO ontology_app
+    USING (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+        AND (
+            current_setting('ontology.role', true) = 'admin'
+            OR (
+                current_setting('ontology.role', true) = 'regional_manager'
+                AND EXISTS (
+                    SELECT 1 FROM ontology.object_grant AS grant_row
+                    WHERE grant_row.tenant_id = business_object.tenant_id
+                      AND grant_row.object_id = business_object.object_id
+                      AND grant_row.region = current_setting('ontology.region', true)
+                )
+            )
+        )
+    )
+    WITH CHECK (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+    );
+
+DROP POLICY IF EXISTS object_link_publish ON ontology.object_link;
+CREATE POLICY object_link_publish ON ontology.object_link
+    FOR UPDATE TO ontology_app
+    USING (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+        AND EXISTS (
+            SELECT 1 FROM ontology.business_object AS source_object
+            WHERE source_object.tenant_id = object_link.tenant_id
+              AND source_object.object_id = object_link.source_object_id
+        )
+        AND EXISTS (
+            SELECT 1 FROM ontology.business_object AS target_object
+            WHERE target_object.tenant_id = object_link.tenant_id
+              AND target_object.object_id = object_link.target_object_id
+        )
+    )
+    WITH CHECK (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+    );
+
+DROP POLICY IF EXISTS business_event_publish ON ontology.business_event;
+CREATE POLICY business_event_publish ON ontology.business_event
+    FOR UPDATE TO ontology_app
+    USING (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+        AND EXISTS (
+            SELECT 1 FROM ontology.business_object AS campaign_object
+            WHERE campaign_object.tenant_id = business_event.tenant_id
+              AND campaign_object.object_id = business_event.campaign_id
+        )
+    )
+    WITH CHECK (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+    );
+
+DROP POLICY IF EXISTS dimension_binding_publish ON ontology.dimension_binding;
+CREATE POLICY dimension_binding_publish ON ontology.dimension_binding
+    FOR UPDATE TO ontology_app
+    USING (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+        AND EXISTS (
+            SELECT 1 FROM ontology.business_object AS bound_object
+            WHERE bound_object.tenant_id = dimension_binding.tenant_id
+              AND bound_object.object_id = dimension_binding.object_id
+        )
+    )
+    WITH CHECK (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+    );
+
+DROP POLICY IF EXISTS metric_reference_publish ON ontology.metric_reference;
+CREATE POLICY metric_reference_publish ON ontology.metric_reference
+    FOR UPDATE TO ontology_app
+    USING (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+    )
+    WITH CHECK (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND 'ontology:approve' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+    );
+
+DROP POLICY IF EXISTS change_request_select ON ontology.change_request;
+CREATE POLICY change_request_select ON ontology.change_request
+    FOR SELECT TO ontology_app
+    USING (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND ontology.change_target_is_visible(target_kind, target_id)
+        AND (
+            created_by_subject = current_setting('ontology.subject', true)
+            OR (
+                status = 'pending_review'
+                AND 'ontology:approve' = ANY (
+                    string_to_array(current_setting('ontology.scopes', true), ',')
+                )
+            )
+            OR (
+                reviewed_by_subject = current_setting('ontology.subject', true)
+                AND 'ontology:approve' = ANY (
+                    string_to_array(current_setting('ontology.scopes', true), ',')
+                )
+            )
+        )
+    );
+
+DROP POLICY IF EXISTS change_request_insert ON ontology.change_request;
+CREATE POLICY change_request_insert ON ontology.change_request
+    FOR INSERT TO ontology_app
+    WITH CHECK (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND created_by_subject = current_setting('ontology.subject', true)
+        AND ontology.change_target_is_visible(target_kind, target_id)
+        AND 'ontology:edit' = ANY (
+            string_to_array(current_setting('ontology.scopes', true), ',')
+        )
+    );
+
+DROP POLICY IF EXISTS change_request_update ON ontology.change_request;
+CREATE POLICY change_request_update ON ontology.change_request
+    FOR UPDATE TO ontology_app
+    USING (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND ontology.change_target_is_visible(target_kind, target_id)
+        AND (
+            (
+                created_by_subject = current_setting('ontology.subject', true)
+                AND 'ontology:edit' = ANY (
+                    string_to_array(current_setting('ontology.scopes', true), ',')
+                )
+            )
+            OR (
+                status = 'pending_review'
+                AND 'ontology:approve' = ANY (
+                    string_to_array(current_setting('ontology.scopes', true), ',')
+                )
+            )
+        )
+    )
+    WITH CHECK (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND ontology.change_target_is_visible(target_kind, target_id)
+        AND (
+            (
+                created_by_subject = current_setting('ontology.subject', true)
+                AND 'ontology:edit' = ANY (
+                    string_to_array(current_setting('ontology.scopes', true), ',')
+                )
+            )
+            OR (
+                reviewed_by_subject = current_setting('ontology.subject', true)
+                AND 'ontology:approve' = ANY (
+                    string_to_array(current_setting('ontology.scopes', true), ',')
+                )
+            )
+        )
+    );
+
+DROP POLICY IF EXISTS change_audit_select ON ontology.change_audit;
+CREATE POLICY change_audit_select ON ontology.change_audit
+    FOR SELECT TO ontology_app
+    USING (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND ontology.change_target_is_visible(target_kind, target_id)
+        AND EXISTS (
+            SELECT 1 FROM ontology.change_request AS request
+            WHERE request.tenant_id = change_audit.tenant_id
+              AND request.change_id = change_audit.change_id
+        )
+    );
+
+DROP POLICY IF EXISTS change_audit_insert ON ontology.change_audit;
+CREATE POLICY change_audit_insert ON ontology.change_audit
+    FOR INSERT TO ontology_app
+    WITH CHECK (
+        tenant_id = current_setting('ontology.tenant_id', true)
+        AND actor_subject = current_setting('ontology.subject', true)
+    );
+
 DROP POLICY IF EXISTS campaign_review_select ON ontology.campaign_review;
 CREATE POLICY campaign_review_select ON ontology.campaign_review
     FOR SELECT TO ontology_app
@@ -419,7 +741,34 @@ GRANT SELECT ON ontology.schema_version, ontology.business_object, ontology.obje
     ontology.object_grant, ontology.campaign_review TO ontology_app;
 GRANT INSERT ON ontology.campaign_review TO ontology_app;
 
+REVOKE UPDATE ON ontology.business_object, ontology.object_link,
+    ontology.business_event, ontology.dimension_binding,
+    ontology.metric_reference FROM ontology_app;
+GRANT UPDATE (name, valid_from, valid_to, version)
+    ON ontology.business_object TO ontology_app;
+GRANT UPDATE (
+    link_type, source_object_id, target_object_id, valid_from, valid_to, version
+) ON ontology.object_link TO ontology_app;
+GRANT UPDATE (
+    campaign_id, occurred_at, planned_end_on, actual_end_on, valid_from, valid_to, version
+) ON ontology.business_event TO ontology_app;
+GRANT UPDATE (
+    object_id, object_type, cube_member_id, cube_filter_value, valid_from, valid_to, version
+) ON ontology.dimension_binding TO ontology_app;
+GRANT UPDATE (
+    cube_member_id, display_name, owner, certification_status, valid_from, valid_to, version
+) ON ontology.metric_reference TO ontology_app;
+
+REVOKE ALL ON ontology.change_request, ontology.change_audit FROM ontology_app;
+GRANT SELECT, INSERT ON ontology.change_request TO ontology_app;
+GRANT UPDATE (
+    proposed_payload, reason, source_run_id, source_evidence_id, status,
+    reviewed_by_subject, review_reason, updated_at, submitted_at, reviewed_at, version
+) ON ontology.change_request TO ontology_app;
+GRANT SELECT, INSERT ON ontology.change_audit TO ontology_app;
+
 INSERT INTO ontology.schema_version (version) VALUES (2) ON CONFLICT (version) DO NOTHING;
+INSERT INTO ontology.schema_version (version) VALUES (3) ON CONFLICT (version) DO NOTHING;
 
 INSERT INTO ontology.business_object
     (tenant_id, object_id, object_type, name, valid_from, valid_to)

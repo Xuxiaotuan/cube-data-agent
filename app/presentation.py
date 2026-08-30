@@ -27,6 +27,56 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _normalize_ontology_evidence(
+    ontology_evidence: Any,
+    hybrid_evidence: Any,
+) -> dict[str, list[Any]]:
+    ontology = _as_dict(ontology_evidence)
+    hybrid = _as_dict(hybrid_evidence)
+
+    def merge_group(
+        primary: Any,
+        secondary: Any,
+        identifier_field: str,
+    ) -> list[Any]:
+        merged: list[Any] = []
+        seen_identifiers: set[str] = set()
+        for value in (primary, secondary):
+            if not isinstance(value, (list, tuple)):
+                continue
+            for item in value:
+                if isinstance(item, dict):
+                    identifier = item.get(identifier_field)
+                    if identifier:
+                        normalized_identifier = str(identifier)
+                        if normalized_identifier in seen_identifiers:
+                            continue
+                        seen_identifiers.add(normalized_identifier)
+                merged.append(item)
+        return merged
+
+    metric_sources = ontology.get("metric_reference")
+    if metric_sources is None:
+        metric_sources = hybrid.get("metric_reference")
+    metric_sources = [metric_sources] if isinstance(metric_sources, dict) else []
+
+    return {
+        "ontology_objects": merge_group(
+            ontology.get("objects"), hybrid.get("ontology_objects"), "object_id"
+        ),
+        "ontology_links": merge_group(
+            ontology.get("links"), hybrid.get("ontology_links"), "link_id"
+        ),
+        "ontology_events": merge_group(
+            ontology.get("events"), hybrid.get("ontology_events"), "event_id"
+        ),
+        "dimension_bindings": merge_group(
+            ontology.get("dimension_bindings"), hybrid.get("dimension_bindings"), "binding_id"
+        ),
+        "metric_reference": metric_sources,
+    }
+
+
 def _semantic_summary(value: Any) -> str:
     data = _as_dict(value)
     intent = data.get("intent", "")
@@ -65,6 +115,7 @@ class EvidenceReference(BaseModel):
         "ontology_link",
         "ontology_event",
         "dimension_binding",
+        "metric_reference",
         "cube_key",
         "cube_calculation",
     ] = "cube_query"
@@ -146,6 +197,10 @@ class AnswerCard(BaseModel):
     ) -> AnswerCard:
         state = dict(state)
         hybrid = _as_dict(state.get("hybrid_evidence"))
+        ontology = _normalize_ontology_evidence(
+            state.get("ontology_evidence"),
+            hybrid,
+        )
         pack = state.get("evidence_pack")
         if not pack and hybrid:
             pack = hybrid.get("cube_evidence")
@@ -247,9 +302,10 @@ class AnswerCard(BaseModel):
                 "Cube 维度绑定",
                 "binding_id",
             ),
+            ("metric_reference", "ontology:metric", "metric_reference", "指标定义", "metric_id"),
         )
         for group, prefix, kind, purpose, identifier_field in ontology_groups:
-            for item in hybrid.get(group, []):
+            for item in ontology.get(group, []):
                 if not isinstance(item, dict) or not item.get(identifier_field):
                     continue
                 canonical_id = f"{prefix}:{quote(str(item[identifier_field]), safe='')}"

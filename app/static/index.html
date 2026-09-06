@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;700&amp;family=JetBrains+Mono:wght@400;700&amp;display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/static/tokens.css?v=15" />
-    <link rel="stylesheet" href="/static/styles.css?v=15" />
+    <link rel="stylesheet" href="/static/styles.css?v=16" />
   </head>
   <body>
     <header class="app-header">
@@ -50,8 +50,8 @@
       <section id="semantic-workspace" class="semantic-workspace" hidden aria-labelledby="semantic-title">
         <header class="view-heading ontology-heading">
           <div>
-            <h1 id="semantic-title">业务语义拓扑 <span>Business Ontology</span></h1>
-            <p>对象、关系、事件与 Cube 指标在同一张治理地图中。选择节点或连线查看与修正。</p>
+            <h1 id="semantic-title">业务语义工作台 <span>Ontology Workbench</span></h1>
+            <p>从已发布能力理解分析边界，或进入业务拓扑查看对象、关系、事件与 Cube 语义。</p>
           </div>
           <div class="ontology-toolbar">
             <div id="development-identity-field" class="development-identity-field" hidden>
@@ -64,8 +64,45 @@
             <button id="refresh-ontology-topology" class="toolbar-button" type="button">刷新 / Refresh</button>
           </div>
         </header>
-        <div id="ontology-request-status" class="workspace-status" role="status" aria-live="polite">打开业务语义工作区后自动同步已发布拓扑。</div>
-        <div class="semantic-layout">
+        <div class="ontology-workspace-tabs" role="tablist" aria-label="语义工作台视图">
+          <button id="ontology-workspace-mode-capability" class="active" type="button" role="tab" aria-controls="capability-workbench" aria-selected="true">能力 / Capabilities</button>
+          <button id="ontology-workspace-mode-business" type="button" role="tab" aria-controls="business-topology-panel" aria-selected="false">业务拓扑 / Business graph</button>
+        </div>
+        <div id="ontology-request-status" class="workspace-status" role="status" aria-live="polite">打开业务语义工作区后自动同步已发布能力与业务拓扑。</div>
+        <section id="capability-workbench" class="capability-workbench" aria-labelledby="capability-workbench-title">
+          <header class="capability-workbench-heading">
+            <div>
+              <h2 id="capability-workbench-title">已发布能力与定义 / Published capabilities & definitions</h2>
+              <p id="manifest-identity">等待加载已发布 Semantic Manifest。</p>
+            </div>
+            <label for="capability-search">
+              查找能力 / Search
+              <input id="capability-search" type="search" autocomplete="off" placeholder="名称、职责、依赖或结果" />
+            </label>
+          </header>
+          <div class="capability-layout">
+            <section class="capability-list-panel" aria-label="能力列表">
+              <p id="capability-list-status" class="capability-list-status">等待加载</p>
+              <div id="capability-list" class="capability-list" role="listbox" aria-label="已发布能力"></div>
+              <div class="manifest-review-loader">
+                <label for="manifest-review-change-id">待审定义变更 / Review request</label>
+                <div>
+                  <input id="manifest-review-change-id" type="text" autocomplete="off" placeholder="change ID" />
+                  <button id="load-manifest-change" type="button">加载 / Load</button>
+                </div>
+              </div>
+              <section id="manifest-change-review" class="manifest-change-review" aria-live="polite"></section>
+            </section>
+            <section class="capability-detail-panel" aria-live="polite">
+              <div id="capability-semantics" class="capability-semantics"></div>
+              <div class="capability-graph-grid">
+                <div id="capability-execution-graph"></div>
+                <div id="capability-outcome-graph"></div>
+              </div>
+            </section>
+          </div>
+        </section>
+        <div id="business-topology-panel" class="semantic-layout" hidden>
           <section class="topology-panel" aria-labelledby="topology-title">
             <div class="topology-meta">
               <div>
@@ -121,6 +158,6 @@
       <div id="semantic-source-content"></div>
     </aside>
     <div id="drawer-backdrop" class="backdrop" hidden></div>
-    <script src="/static/app.js?v=15" defer></script>
+    <script src="/static/app.js?v=16" defer></script>
   </body>
 </html>

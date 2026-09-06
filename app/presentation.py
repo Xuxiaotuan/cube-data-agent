@@ -5,8 +5,8 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.evidence.contracts import Claim
-from app.evidence.rendering import render_claim
+from app.evidence.contracts import Claim, SemanticAuditContext
+from app.evidence.rendering import render_hybrid_claims
 
 
 def _is_numeric(value: Any) -> bool:
@@ -103,6 +103,35 @@ def _query_summary(queries: list[dict[str, Any]]) -> str:
     )
 
 
+def _query_period(query: dict[str, Any]) -> tuple[str, str] | None:
+    time_dimensions = query.get("timeDimensions") or query.get("time_dimensions") or []
+    if not isinstance(time_dimensions, (list, tuple)) or not time_dimensions:
+        return None
+    first = time_dimensions[0]
+    if not isinstance(first, dict):
+        return None
+    date_range = first.get("dateRange") or first.get("date_range") or []
+    if not isinstance(date_range, (list, tuple)) or len(date_range) != 2:
+        return None
+    return str(date_range[0]), str(date_range[1])
+
+
+def _source_purpose(
+    purpose: object,
+    query_id: str,
+    spec: dict[str, Any],
+) -> str:
+    parts = [str(purpose or "结果")]
+    period_name = {"current": "本期", "previous": "上期"}.get(spec.get("period"))
+    period = _query_period(_as_dict(spec.get("query")))
+    if period_name and period:
+        parts.append(f"{period_name} {period[0]} 至 {period[1]}")
+    elif period_name:
+        parts.append(period_name)
+    parts.append(f"查询 {query_id}")
+    return " · ".join(parts)
+
+
 class EvidenceReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -187,6 +216,7 @@ class AnswerCard(BaseModel):
     evidence: list[EvidenceReference] = Field(default_factory=list)
     claims: list[ClaimReference] = Field(default_factory=list)
     trace: list[TraceStep] = Field(default_factory=list)
+    semantic_audit: dict[str, Any] | None = None
 
     @classmethod
     def from_state(
@@ -207,13 +237,21 @@ class AnswerCard(BaseModel):
         payload = pack.model_dump() if hasattr(pack, "model_dump") else (pack or {})
         evidence = state.get("evidence", {})
         query = (evidence.get("query") or {}) if isinstance(evidence, dict) else {}
-        query_by_id = {
-            item.get("name", ""): item.get("query", {})
+        query_spec_by_id = {
+            item.get("name", ""): item
             for item in state.get("cube_queries", [])
             if isinstance(item, dict)
         }
         result_sets = payload.get("result_sets", [])
         semantic_context = payload.get("semantic_context", {})
+        bundled_queries = payload.get("query_summary", {}).get("query")
+        if isinstance(bundled_queries, (list, tuple)):
+            for item in bundled_queries:
+                if not isinstance(item, dict):
+                    continue
+                query_id = item.get("name") or item.get("query_id")
+                if query_id:
+                    query_spec_by_id.setdefault(str(query_id), item)
 
         def public_id(identifier: str) -> str:
             return f"{source_namespace}:{identifier}" if source_namespace else identifier
@@ -222,6 +260,7 @@ class AnswerCard(BaseModel):
         references: list[EvidenceReference] = []
         for index, item in enumerate(result_sets):
             query_id = str(item.get("query_id", f"result_{index}"))
+            query_spec = query_spec_by_id.get(query_id, {})
             canonical_id = f"cube:{quote(query_id, safe='')}"
             reference_id = public_id(canonical_id)
             source_ids[canonical_id] = reference_id
@@ -230,11 +269,11 @@ class AnswerCard(BaseModel):
                     id=reference_id,
                     canonical_id=canonical_id,
                     kind="cube_query",
-                    purpose=item.get("purpose", ""),
-                    query=query_by_id.get(query_id, query if index == 0 else {}),
+                    purpose=_source_purpose(item.get("purpose"), query_id, query_spec),
+                    query=query_spec.get("query", query if index == 0 else {}),
                     rows=item.get("rows", []),
                     row_count=item.get("row_count", len(item.get("rows", []))),
-                    semantic_context=semantic_context,
+                    semantic_context=query_spec.get("semantic_context", semantic_context),
                 )
             )
         row_references: list[EvidenceReference] = []
@@ -257,39 +296,34 @@ class AnswerCard(BaseModel):
                 )
         references.extend(row_references)
 
-        query_summary = payload.get("query_summary", {})
-        for key, value in payload.get("key_values", {}).items():
-            canonical_id = f"cube:key:{quote(str(key), safe='')}"
-            reference_id = public_id(canonical_id)
-            source_ids[canonical_id] = reference_id
-            references.append(
-                EvidenceReference(
-                    id=reference_id,
-                    canonical_id=canonical_id,
-                    kind="cube_key",
-                    purpose="Cube 关键指标值",
-                    query=query_summary,
-                    rows=[{"name": str(key), "value": value}],
-                    row_count=1,
-                    semantic_context=semantic_context,
-                )
-            )
-        for key, value in payload.get("calculations", {}).items():
-            canonical_id = f"cube:calculation:{quote(str(key), safe='')}"
-            reference_id = public_id(canonical_id)
-            source_ids[canonical_id] = reference_id
-            references.append(
-                EvidenceReference(
-                    id=reference_id,
-                    canonical_id=canonical_id,
-                    kind="cube_calculation",
-                    purpose="确定性计算结果",
-                    query=query_summary,
-                    rows=[{"name": str(key), "value": value}],
-                    row_count=1,
-                    semantic_context=semantic_context,
-                )
-            )
+        # Multi-query presentation retains the selected hybrid pack's canonical
+        # fallback sources without pretending its values apply to every query.
+        value_packs = [payload]
+        if payload.get("intent") == "multi_query" and hybrid:
+            value_packs.insert(0, _as_dict(hybrid.get("cube_evidence")))
+        for value_pack in value_packs:
+            for field, prefix, kind, purpose in (
+                ("key_values", "key", "cube_key", "Cube 关键指标值"),
+                ("calculations", "calculation", "cube_calculation", "确定性计算结果"),
+            ):
+                for key, value in value_pack.get(field, {}).items():
+                    canonical_id = f"cube:{prefix}:{quote(str(key), safe='')}"
+                    if canonical_id in source_ids:
+                        continue
+                    reference_id = public_id(canonical_id)
+                    source_ids[canonical_id] = reference_id
+                    references.append(
+                        EvidenceReference(
+                            id=reference_id,
+                            canonical_id=canonical_id,
+                            kind=kind,
+                            purpose=purpose,
+                            query=value_pack.get("query_summary", {}),
+                            rows=[{"name": str(key), "value": value}],
+                            row_count=1,
+                            semantic_context=value_pack.get("semantic_context", {}),
+                        )
+                    )
 
         ontology_groups = (
             ("ontology_objects", "ontology:object", "ontology_object", "业务对象", "object_id"),
@@ -330,6 +364,7 @@ class AnswerCard(BaseModel):
         claims_by_id: dict[str, Claim] = {}
         for item in claim_items:
             claims_by_id.setdefault(item.id, item)
+        rendered_claims = render_hybrid_claims(hybrid)
 
         def resolved_claim_sources(claim_id: str) -> list[str]:
             resolved: list[str] = []
@@ -359,7 +394,7 @@ class AnswerCard(BaseModel):
             ClaimReference(
                 id=item.id,
                 type=item.type,
-                display_text=render_claim(item),
+                display_text=rendered_claims[index],
                 source_refs=resolved_claim_sources(item.id),
                 depends_on_claim_ids=list(item.depends_on_claim_ids),
                 requires_confirmation=item.requires_confirmation,
@@ -367,7 +402,7 @@ class AnswerCard(BaseModel):
                 relationship_kind=item.relationship_kind,
                 statement=item.statement,
             )
-            for item in claim_items
+            for index, item in enumerate(claim_items)
         ]
         key_values = payload.get("key_values", {})
         metrics = [
@@ -419,6 +454,24 @@ class AnswerCard(BaseModel):
         if visualizations:
             metrics = []
         trace: list[TraceStep] = []
+        semantic_audit = None
+        if state.get("semantic_audit") is not None:
+            semantic_audit = SemanticAuditContext.model_validate(
+                state["semantic_audit"]
+            ).model_dump(mode="json")
+            trace.append(
+                TraceStep(
+                    id="manifest",
+                    title="业务语义版本",
+                    summary=(
+                        f"使用 {semantic_audit['manifest_id']} v"
+                        f"{semantic_audit['manifest_version']} 的 "
+                        f"{semantic_audit['capability_id']} 能力"
+                    ),
+                    input=state.get("question"),
+                    output=semantic_audit,
+                )
+            )
         if state.get("semantic_frame") or state.get("analysis_plan"):
             trace.append(
                 TraceStep(
@@ -473,4 +526,5 @@ class AnswerCard(BaseModel):
             evidence=references,
             claims=claims,
             trace=trace,
+            semantic_audit=semantic_audit,
         )

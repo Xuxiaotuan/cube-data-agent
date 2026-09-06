@@ -22,6 +22,7 @@ def capability_module():
 class RecordingGateway:
     def __init__(self):
         self.principals: list[Principal] = []
+        self.binding_requests: list[set[str]] = []
 
     async def search_objects(self, query, *, object_types, principal):
         self.principals.append(principal)
@@ -83,10 +84,13 @@ class RecordingGateway:
 
     async def get_dimension_bindings(self, object_ids, *, principal):
         self.principals.append(principal)
+        self.binding_requests.append(set(object_ids))
+        if "region:cn-south" not in object_ids:
+            return []
         return [
             DimensionBinding(
                 binding_id="binding:south",
-                object_id=next(iter(object_ids)),
+                object_id="region:cn-south",
                 object_type="region",
                 cube_member_id="sales.region",
                 cube_filter_value="华南",
@@ -133,6 +137,9 @@ async def test_capability_exposes_only_whitelisted_read_results_and_propagates_p
     }
     assert context["links"][0]["link_id"] == "link:campaign-region"
     assert context["dimension_bindings"][0]["cube_filter_value"] == "华南"
+    assert gateway.binding_requests == [
+        {"region:cn-south", "campaign:summer-2026"}
+    ]
     assert events["events"][0]["event_type"] == "campaign_ended_early"
     assert gateway.principals == [principal] * 7
 

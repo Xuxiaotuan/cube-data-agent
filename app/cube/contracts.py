@@ -43,6 +43,13 @@ class TurnOperation(BaseModel):
     intent: str | None = None
 
 
+class CubeAnalysisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    analysis_plan: AnalysisPlan | None = None
+    binding_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
 class AnalysisResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

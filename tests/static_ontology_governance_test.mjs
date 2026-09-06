@@ -98,6 +98,81 @@ const topologyCatalog = {
     { kind: "metric_reference", target_id: "metric:net-revenue", version: 8, payload: { metric_id: "sales.net_revenue", cube_member_id: "sales.net_revenue", display_name: "净销售额", owner: "财务", certification_status: "certified", valid_from: "2020-01-01", valid_to: null } },
   ],
 };
+const publishedManifest = {
+  manifest_id: "sales-ontology",
+  version: 3,
+  status: "published",
+  name: "销售业务语义",
+  owner: "商业分析",
+  content_hash: "cd".repeat(32),
+  capabilities: [
+    {
+      capability_id: "sales_lookup",
+      name: "销售查询",
+      what_it_does: "查询已认证销售指标并按业务维度拆分。",
+      outcome: "带证据的销售查询结果",
+      object_type_ids: [], relation_type_ids: [], event_type_ids: [], action_type_ids: [],
+      cube_semantic_ids: ["sales_region", "net_revenue"], rule_ids: ["fact"], depends_on_capability_ids: [],
+    },
+    {
+      capability_id: "driver_analysis",
+      name: "驱动分析",
+      description: "拆分销售变化并呈现关联，不把关联描述为因果。",
+      outcomes: ["经核验的驱动关联", "待验证假设"],
+      object_type_ids: [], relation_type_ids: [], event_type_ids: [], action_type_ids: [],
+      cube_semantic_ids: ["sales_region", "net_revenue"], rule_ids: ["fact"], depends_on_capability_ids: ["sales_lookup"],
+    },
+    {
+      capability_id: "campaign_impact",
+      name: "活动影响分析",
+      what_it_does: "连接活动、区域与销售事实。",
+      outcome: "活动影响的证据边界",
+      object_type_ids: ["campaign"], relation_type_ids: ["campaign_active_in_region"], event_type_ids: [], action_type_ids: [],
+      cube_semantic_ids: ["sales_region"], rule_ids: ["association"], depends_on_capability_ids: ["driver_analysis"],
+    },
+    {
+      capability_id: "campaign_review",
+      name: "活动审核",
+      what_it_does: "在确认前检查活动治理前置条件。",
+      outcome: "受治理的活动审核提议",
+      object_type_ids: ["campaign"], relation_type_ids: [], event_type_ids: [], action_type_ids: ["campaign_review_proposal"],
+      cube_semantic_ids: [], rule_ids: ["recommendation"], depends_on_capability_ids: ["campaign_impact"],
+    },
+  ],
+  object_types: [
+    {
+      object_type_id: "campaign", name: "活动", description: "营销活动定义。", key_property: "campaign_id",
+      properties: [{ property_id: "campaign_id", name: "活动标识", description: "稳定标识。", data_type: "string", required: true }],
+    },
+    {
+      object_type_id: "region", name: "区域", description: "销售区域定义。", key_property: "region_id",
+      properties: [{ property_id: "region_id", name: "区域标识", description: "稳定标识。", data_type: "string", required: true }],
+    },
+  ],
+  relation_types: [{
+    relation_type_id: "campaign_active_in_region", name: "活动在区域生效", description: "活动覆盖区域。",
+    source_object_type_id: "campaign", target_object_type_id: "campaign", cardinality: "many_to_many", properties: [],
+  }],
+  event_types: [{
+    event_type_id: "campaign_started", name: "活动开始", description: "活动开始生效。", subject_object_type_id: "campaign",
+    properties: [{ property_id: "occurred_at", name: "发生时间", description: "事件时间。", data_type: "datetime", required: true }],
+  }],
+  action_types: [{
+    action_type_id: "campaign_review_proposal", name: "创建活动复核提议", description: "创建待确认提议。",
+    target_object_type_id: "campaign", required_scope: "campaign:review", confirmation_required: true, rule_ids: ["recommendation"],
+  }],
+  cube_semantics: {
+    measures: [{ semantic_id: "net_revenue", cube_member_id: "sales.net_revenue", name: "净销售额" }],
+    dimensions: [{ semantic_id: "sales_region", cube_member_id: "sales.region", name: "销售区域" }],
+  },
+  bindings: [{ binding_id: "campaign_name", object_type_id: "campaign", property_id: "campaign_id", cube_semantic_id: "sales_region" }],
+  rules: [
+    { rule_id: "fact", name: "事实需要证据", description: "事实引用直接证据。", claim_type: "fact" },
+    { rule_id: "association", name: "关联不是因果", description: "关联不证明因果。", claim_type: "association" },
+    { rule_id: "recommendation", name: "建议不等于执行", description: "建议需要人工确认。", claim_type: "recommendation" },
+  ],
+  examples: [],
+};
 const forbiddenStorage = new Proxy({}, { get() { throw new Error("governance must not access browser storage"); } });
 const sessionValues = new Map();
 const sessionStorage = {
@@ -107,7 +182,11 @@ const sessionStorage = {
 const context = {
   console,
   TextDecoder,
-  crypto: { randomUUID: () => "thread-id" },
+  TextEncoder,
+  crypto: {
+    randomUUID: () => "thread-id",
+    subtle: { digest: async () => new Uint8Array(32).fill(0xab).buffer },
+  },
   localStorage: forbiddenStorage,
   sessionStorage,
   document: {
@@ -126,6 +205,19 @@ const context = {
       const kind = new URL(url, "http://local").searchParams.get("kind");
       return { ok: true, json: async () => topologyCatalog[kind] || [] };
     }
+    if (url === "/ontology/manifest") return { ok: true, json: async () => publishedManifest };
+    if (url === "/ontology/context") return { ok: true, json: async () => ({
+      runtime_support: {
+        object_type_ids: ["campaign", "region"], relation_type_ids: ["campaign_active_in_region"],
+        event_type_ids: ["campaign_ended_early"], action_type_ids: ["campaign_review_proposal"],
+      },
+    }) };
+    if (url === "/ontology/manifest/change-requests" && options?.method === "POST") return { ok: true, json: async () => ({ change_id: "manifest-change-1", version: 1, status: "draft", base_version: 3 }) };
+    if (url === "/ontology/manifest/change-requests/manifest-change-1" && !options?.method) return { ok: true, json: async () => ({ change_id: "manifest-change-1", version: 2, status: "pending_review", base_version: 3, reason: "修正能力说明", document: publishedManifest }) };
+    if (url === "/ontology/manifest/change-requests/manifest-change-1/submit") return { ok: true, json: async () => ({ change_id: "manifest-change-1", version: 2, status: "pending_review", base_version: 3 }) };
+    if (url === "/ontology/manifest/change-requests/manifest-change-1/approve") return { ok: true, json: async () => ({ change_id: "manifest-change-1", version: 3, status: "approved", base_version: 3 }) };
+    if (url === "/ontology/manifest/change-requests/manifest-change-reject" && !options?.method) return { ok: true, json: async () => ({ change_id: "manifest-change-reject", version: 2, status: "pending_review", base_version: 3, reason: "待拒绝草稿", document: publishedManifest }) };
+    if (url === "/ontology/manifest/change-requests/manifest-change-reject/reject") return { ok: true, json: async () => ({ change_id: "manifest-change-reject", version: 3, status: "rejected", base_version: 3 }) };
     if (url === "/ontology/change-requests") return { ok: true, json: async () => ({ change_id: "change-1", version: 2, status: "draft" }) };
     if (url === "/ontology/change-requests/change-1" && !options?.method) return { ok: true, json: async () => ({
       change_id: "change-1",
@@ -783,6 +875,231 @@ await buttonsIn(oldCardReview).find((button) => button.textContent === "批准")
 const oldCardRerun = buttonsIn(root("#semantic-detail")).find((button) => button.textContent === "重新执行原问题");
 await oldCardRerun.listeners.click();
 assert.equal(root("#question").value, "旧卡片原问题", "rerun is bound to the originating AnswerCard instead of the newest turn");
+
+requests.length = 0;
+const loadedManifest = await context.loadOntologyManifest();
+assert.deepEqual(
+  requests.map((request) => request.url),
+  ["/ontology/manifest", "/ontology/context"],
+  "capability workspace reads both the published definitions and their explicit runtime-support boundary",
+);
+assert.equal(loadedManifest.manifest_id, "sales-ontology");
+assert.match(root("#manifest-identity").textContent, /v3/);
+assert.match(root("#manifest-identity").textContent, /cdcdcdcd/);
+assert.equal(root("#capability-list").querySelectorAll("[data-capability-id]").length, 4, "published capabilities render as selectable workbench entries");
+root("#capability-search").value = "销售查询";
+root("#capability-search").listeners.input();
+assert.equal(root("#capability-list").querySelector("[data-capability-id='sales_lookup']").getAttribute("aria-selected"), "true");
+assert.match(root("#capability-semantics").textContent, /查询已认证销售指标/);
+assert.match(root("#capability-semantics").textContent, /带证据的销售查询结果/);
+assert.match(root("#capability-execution-graph").textContent, /销售查询/);
+assert.match(root("#capability-outcome-graph").textContent, /带证据的销售查询结果/);
+const lookupDependencyGraph = root("#capability-execution-graph");
+assert.equal(lookupDependencyGraph.querySelectorAll("[data-capability-root]").length, 1, "a dependency graph renders the selected capability once");
+assert.match(lookupDependencyGraph.textContent, /声明依赖/);
+assert.equal(lookupDependencyGraph.textContent.includes("执行顺序"), false, "declared dependencies are not presented as an execution order");
+
+const boundedCapabilities = context.projectManifestCapabilities({
+  ...publishedManifest,
+  capabilities: Array.from({ length: 31 }, (_, index) => ({ capability_id: `capability-${index}`, name: `能力 ${index}` })),
+});
+assert.equal(boundedCapabilities.items.length, 30, "large capability collections remain bounded before rendering");
+assert.equal(boundedCapabilities.truncated, true);
+
+root("#capability-search").value = "活动审核";
+root("#capability-search").listeners.input();
+assert.equal(root("#capability-list").querySelectorAll("[data-capability-id]").length, 1, "capability search narrows the published workbench list");
+const reviewCapability = root("#capability-list").querySelector("[data-capability-id='campaign_review']");
+reviewCapability.listeners.click();
+assert.match(root("#capability-semantics").textContent, /确认前检查活动治理前置条件/);
+assert.match(root("#capability-execution-graph").textContent, /活动影响分析/);
+assert.match(root("#capability-outcome-graph").textContent, /受治理的活动审核提议/);
+const reviewDependencyGraph = root("#capability-execution-graph");
+assert.equal(reviewDependencyGraph.querySelectorAll("[data-capability-root]").length, 1, "the root capability is not repeated for every dependency");
+assert.ok(reviewDependencyGraph.querySelectorAll("[data-dependency-kind]").length >= 4, "dependencies are grouped by semantic kind");
+const graphDependency = reviewDependencyGraph.querySelector("[data-node-id='campaign_impact']");
+assert.equal(graphDependency.tagName, "BUTTON", "dependency nodes use native keyboard-selectable controls");
+await graphDependency.listeners.click();
+assert.equal(root("#capability-list").querySelector("[data-capability-id='campaign_impact']").getAttribute("aria-selected"), "true", "selecting a capability dependency updates the workbench selection");
+
+root("#capability-search").value = "活动审核";
+root("#capability-search").listeners.input();
+root("#capability-list").querySelector("[data-capability-id='campaign_review']").listeners.click();
+assert.match(root("#capability-semantics").textContent, /运行支持边界已由当前 context 声明/);
+
+const topologyDependency = root("#capability-semantics").querySelector("[data-topology-query='campaign']");
+await topologyDependency.listeners.click();
+assert.equal(root("#ontology-workspace-mode-business").getAttribute("aria-selected"), "true", "a capability dependency opens the existing business topology view");
+assert.equal(root("#business-topology-panel").hidden, false);
+assert.equal(root("#ontology-search").value, "campaign", "topology navigation carries the declared dependency into the existing graph search");
+root("#ontology-workspace-mode-capability").listeners.click();
+assert.equal(root("#capability-workbench").hidden, false, "workspace mode switch preserves the capability workbench without replacing governance controls");
+
+requests.length = 0;
+const structuredEditorButton = root("#capability-semantics").querySelector("[data-action='edit-manifest-definitions']");
+const capabilityEdit = root("#capability-semantics").querySelector("[data-action='edit-capability']");
+capabilityEdit.listeners.click();
+const capabilityForm = root("#capability-semantics").querySelector("[data-capability-form]");
+assert.equal(capabilityForm.querySelector("[data-field='base_version']").value, "3", "capability edits pin the currently published manifest version");
+capabilityForm.querySelector("[data-field='description']").value = "复核活动前先验证所有治理前置条件。";
+capabilityForm.querySelector("[data-field='outcome']").value = "创建可审核、不可自动确认的活动复核提议。";
+capabilityForm.querySelector("[data-field='reason']").value = "修正能力说明";
+await capabilityForm.listeners.submit({ preventDefault() {} });
+const manifestDraftRequest = requests.at(-1);
+assert.equal(manifestDraftRequest.url, "/ontology/manifest/change-requests");
+assert.equal(manifestDraftRequest.options.method, "POST");
+const manifestDraftBody = JSON.parse(manifestDraftRequest.options.body);
+assert.equal(manifestDraftBody.base_version, 3);
+assert.equal(manifestDraftBody.reason, "修正能力说明");
+assert.equal(manifestDraftBody.document.version, 4, "the form produces the next immutable manifest version");
+assert.equal(manifestDraftBody.document.status, "draft");
+assert.equal(manifestDraftBody.document.content_hash, "ab".repeat(32), "the complete draft receives a Web Crypto SHA-256 hash");
+assert.equal(manifestDraftBody.document.capabilities.find((item) => item.capability_id === "campaign_review").description, "复核活动前先验证所有治理前置条件。");
+assert.equal(manifestDraftBody.document.capabilities.find((item) => item.capability_id === "campaign_review").outcome, "创建可审核、不可自动确认的活动复核提议。");
+assert.equal(manifestDraftBody.document.object_types[0].object_type_id, "campaign", "a capability edit preserves unrelated manifest sections");
+assert.equal(publishedManifest.capabilities.find((item) => item.capability_id === "campaign_review").outcome, "受治理的活动审核提议", "published manifest remains immutable in the browser");
+assert.match(capabilityForm.textContent, /manifest-change-1/);
+await buttonsIn(capabilityForm).find((button) => button.textContent === "提交审核").listeners.click();
+const manifestSubmitRequest = requests.at(-1);
+assert.equal(manifestSubmitRequest.url, "/ontology/manifest/change-requests/manifest-change-1/submit");
+assert.deepEqual(JSON.parse(manifestSubmitRequest.options.body), { expected_version: 1 });
+assert.match(capabilityForm.textContent, /pending_review/);
+
+structuredEditorButton.listeners.click();
+const structuredForm = root("#capability-semantics").querySelector("[data-manifest-definition-editor]");
+assert.match(structuredForm.textContent, /只修改定义/);
+assert.match(structuredForm.textContent, /不会创建实例或安装可执行动作/);
+assert.equal(structuredForm.querySelector("[data-field='base_version']").value, "3");
+assert.equal(structuredForm.querySelector("[data-field='base_hash']").value, "cd".repeat(32), "definition drafts preserve the published identity controls");
+assert.ok(structuredForm.querySelector("[data-section='capabilities']"), "capability definitions have structured controls");
+assert.ok(structuredForm.querySelector("[data-section='object_types']"), "object and nested property definitions have structured controls");
+assert.ok(structuredForm.querySelector("[data-section='relation_types']"), "relation endpoints have structured controls");
+assert.ok(structuredForm.querySelector("[data-section='event_types']"), "event definitions have structured controls");
+assert.ok(structuredForm.querySelector("[data-section='action_types']"), "action definitions have structured controls");
+assert.ok(structuredForm.querySelector("[data-section='bindings']"), "binding definitions have structured controls");
+assert.ok(structuredForm.querySelector("[data-section='rules']"), "rule definitions have structured controls");
+assert.match(structuredForm.querySelector("[data-section='event_types']").textContent, /仅定义/, "definitions absent from context.runtime_support are marked honestly");
+assert.match(structuredForm.querySelector("[data-section='action_types']").textContent, /运行支持/, "supported action definitions are distinguished from definition-only entries");
+assert.equal(structuredForm.querySelector("[data-field='source_object_type_id']").tagName, "SELECT", "relation endpoints use valid object-type choices");
+assert.equal(structuredForm.querySelector("[data-field='data_type']").tagName, "SELECT", "property types use constrained choices");
+assert.equal(structuredForm.querySelector("[data-field='claim_type']").tagName, "SELECT", "rule claim types use constrained choices");
+const initialDiff = structuredForm.querySelector("[data-manifest-diff]");
+assert.match(initialDiff.textContent, /尚未修改/);
+const objectName = structuredForm.querySelector("[data-section='object_types']").querySelector("[data-field='name']");
+objectName.value = "营销活动";
+objectName.listeners.input();
+assert.match(structuredForm.querySelector("[data-manifest-diff]").textContent, /对象类型.*1/);
+assert.match(structuredForm.querySelector("[data-manifest-preview]").textContent, /\"name\": \"营销活动\"/, "a complete document preview accompanies the structured fields");
+structuredForm.querySelector("[data-field='reason']").value = "补充业务定义";
+requests.length = 0;
+await structuredForm.listeners.submit({ preventDefault() {} });
+const structuredDraftRequest = requests.at(-1);
+assert.equal(structuredDraftRequest.url, "/ontology/manifest/change-requests");
+const structuredDraftBody = JSON.parse(structuredDraftRequest.options.body);
+assert.equal(structuredDraftBody.base_version, 3);
+assert.equal(structuredDraftBody.document.version, 4);
+assert.equal(structuredDraftBody.document.status, "draft");
+assert.equal(structuredDraftBody.document.content_hash, "ab".repeat(32));
+assert.equal(structuredDraftBody.document.object_types[0].name, "营销活动");
+assert.equal(structuredDraftBody.document.capabilities.length, publishedManifest.capabilities.length, "full-document governance preserves untouched sections");
+
+const invalidStructured = structuredClone(publishedManifest);
+invalidStructured.relation_types[0].target_object_type_id = "missing_type";
+invalidStructured.capabilities[0].depends_on_capability_ids = ["sales_lookup"];
+assert.deepEqual(
+  Array.from(context.validateStructuredManifest(invalidStructured)),
+  [
+    "关系 campaign_active_in_region 的目标对象类型 missing_type 不存在。",
+    "能力 sales_lookup 不能依赖自身。",
+  ],
+  "client validation catches invalid endpoints and self-dependencies before a draft request",
+);
+const missingRequiredCopy = structuredClone(publishedManifest);
+missingRequiredCopy.rules[0].description = "";
+assert.match(
+  context.validateStructuredManifest(missingRequiredCopy).join("\n"),
+  /规则 fact 的说明不能为空/,
+  "required business definition text is validated before governance submission",
+);
+
+const reactiveEditor = context.renderManifestDefinitionEditor();
+let reactiveBindingSection = reactiveEditor.querySelector("[data-section='bindings']");
+const bindingObjectType = reactiveBindingSection.querySelector("[data-field='object_type_id']");
+bindingObjectType.value = "region";
+bindingObjectType.listeners.change();
+reactiveBindingSection = reactiveEditor.querySelector("[data-section='bindings']");
+const refreshedBindingProperty = reactiveBindingSection.querySelector("[data-field='property_id']");
+assert.deepEqual(
+  refreshedBindingProperty.children.map((option) => option.value),
+  ["region_id"],
+  "committing a binding object-type change refreshes property choices from the selected object",
+);
+assert.equal(refreshedBindingProperty.value, "region_id", "an invalid old binding property is replaced with the first valid property choice");
+
+let reactiveObjectSection = reactiveEditor.querySelector("[data-section='object_types']");
+let reactiveRelationSection = reactiveEditor.querySelector("[data-section='relation_types']");
+reactiveObjectSection.open = true;
+reactiveRelationSection.open = true;
+const renamedObjectId = reactiveObjectSection.querySelector("[data-field='object_type_id']");
+renamedObjectId.focus();
+renamedObjectId.value = "promotion";
+renamedObjectId.listeners.input();
+renamedObjectId.listeners.change();
+reactiveObjectSection = reactiveEditor.querySelector("[data-section='object_types']");
+reactiveRelationSection = reactiveEditor.querySelector("[data-section='relation_types']");
+const refreshedSourceEndpoint = reactiveRelationSection.querySelector("[data-field='source_object_type_id']");
+assert.ok(
+  refreshedSourceEndpoint.children.some((option) => option.value === "promotion"),
+  "committing an object ID rename refreshes relation endpoint choices without an add/remove workaround",
+);
+assert.equal(reactiveRelationSection.open, true, "dependent-selector refresh preserves explicitly opened sections");
+assert.equal(focusedElement, reactiveObjectSection.querySelector("[data-field='object_type_id']"), "dependent-selector refresh restores focus to the committed field");
+
+const newObjectEditor = context.renderManifestDefinitionEditor();
+newObjectEditor.querySelector("[data-section='object_types']").querySelector("[data-add-definition='object_types']").listeners.click();
+const endpointAfterAdd = newObjectEditor.querySelector("[data-section='relation_types']").querySelector("[data-field='target_object_type_id']");
+assert.ok(endpointAfterAdd.children.some((option) => option.value === "object_type_1"), "a newly added object is immediately available as a relation endpoint");
+
+const propertyRenameEditor = context.renderManifestDefinitionEditor();
+const campaignPropertyId = propertyRenameEditor.querySelector("[data-section='object_types']").querySelector("[data-field='property_id']");
+campaignPropertyId.value = "campaign_key";
+campaignPropertyId.listeners.input();
+campaignPropertyId.listeners.change();
+const bindingPropertyAfterRename = propertyRenameEditor.querySelector("[data-section='bindings']").querySelector("[data-field='property_id']");
+assert.ok(bindingPropertyAfterRename.children.some((option) => option.value === "campaign_key"), "committing a property ID rename refreshes binding property choices");
+
+assert.equal(
+  context.defaultManifestDefinition("object_types", {
+    object_types: [
+      { object_type_id: "object_type_1" },
+      { object_type_id: "object_type_3" },
+    ],
+  }).object_type_id,
+  "object_type_2",
+  "generated IDs use the first free suffix after removals instead of colliding with count plus one",
+);
+
+root("#manifest-review-change-id").value = "manifest-change-1";
+await root("#load-manifest-change").listeners.click();
+const manifestReviewRequest = requests.at(-1);
+assert.equal(manifestReviewRequest.url, "/ontology/manifest/change-requests/manifest-change-1");
+const manifestReview = root("#manifest-change-review");
+assert.match(manifestReview.textContent, /manifest-change-1/);
+await buttonsIn(manifestReview).find((button) => button.textContent === "批准").listeners.click();
+const manifestApproveRequest = requests.at(-1);
+assert.equal(manifestApproveRequest.url, "/ontology/manifest/change-requests/manifest-change-1/approve");
+assert.deepEqual(JSON.parse(manifestApproveRequest.options.body), { expected_request_version: 2, expected_manifest_version: 3 });
+assert.match(manifestReview.textContent, /approved/);
+
+root("#manifest-review-change-id").value = "manifest-change-reject";
+await root("#load-manifest-change").listeners.click();
+const rejectReview = root("#manifest-change-review");
+rejectReview.querySelector("[data-field='review_reason']").value = "说明不足";
+await buttonsIn(rejectReview).find((button) => button.textContent === "拒绝").listeners.click();
+const manifestRejectRequest = requests.at(-1);
+assert.equal(manifestRejectRequest.url, "/ontology/manifest/change-requests/manifest-change-reject/reject");
+assert.deepEqual(JSON.parse(manifestRejectRequest.options.body), { expected_version: 2, reason: "说明不足" });
+assert.match(rejectReview.textContent, /rejected/);
 
 async function runRealGovernanceVertical() {
   const baseUrl = process.env.ONTOLOGY_GOVERNANCE_BASE_URL;

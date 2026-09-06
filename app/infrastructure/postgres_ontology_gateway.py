@@ -13,6 +13,7 @@ from psycopg.errors import (
     InsufficientPrivilege,
     NoDataFound,
     NotNullViolation,
+    SerializationFailure,
     UniqueViolation,
 )
 from psycopg.rows import dict_row
@@ -21,6 +22,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import TypeAdapter, ValidationError
 
 from app.auth import Principal
+from app.cube.catalog import SemanticCatalog
 from app.ontology.change_contracts import (
     OntologyChangeRequest,
     OntologySource,
@@ -40,6 +42,13 @@ from app.ontology.gateway import (
     DefinitiveOntologyActionError,
     UncertainOntologyActionError,
 )
+from app.ontology.manifest import (
+    RUNTIME_SUPPORTED_OBJECT_TYPE_IDS,
+    SemanticManifest,
+    semantic_manifest_document,
+    validate_manifest_cube_contract,
+)
+from app.ontology.manifest_change import ManifestChangeRequest
 
 
 _OBJECT_ADAPTER = TypeAdapter(BusinessObject)
@@ -47,7 +56,7 @@ _LINK_ADAPTER = TypeAdapter(OntologyLink)
 _EVENT_ADAPTER = TypeAdapter(OntologyEvent)
 _BINDING_ADAPTER = TypeAdapter(DimensionBinding)
 _METRIC_ADAPTER = TypeAdapter(MetricReference)
-_SUPPORTED_OBJECT_TYPES = {"region", "product_category", "campaign"}
+_SUPPORTED_OBJECT_TYPES = set(RUNTIME_SUPPORTED_OBJECT_TYPE_IDS)
 
 
 @dataclass(frozen=True)
@@ -205,6 +214,176 @@ class PostgresOntologyGateway:
 
     def __init__(self, pool: AsyncConnectionPool):
         self._pool = pool
+
+    async def get_published_manifest(self) -> SemanticManifest:
+        async with self._pool.connection() as connection:
+            async with connection.transaction():
+                row = await self._published_manifest_row(connection)
+        if row is None:
+            raise RuntimeError("no published semantic manifest; run explicit initialization")
+        return self._semantic_manifest(row)
+
+    async def initialize_semantic_manifest(
+        self,
+        manifest: SemanticManifest,
+        *,
+        catalog: SemanticCatalog,
+    ) -> bool:
+        if manifest.status != "published" or manifest.version != 1:
+            raise ValueError("initial semantic manifest must be published version 1")
+        validate_manifest_cube_contract(manifest, catalog)
+        async with self._pool.connection() as connection:
+            async with connection.transaction():
+                cursor = await connection.execute(
+                    "SELECT ontology.bootstrap_semantic_manifest(%s)",
+                    (Jsonb(semantic_manifest_document(manifest)),),
+                )
+                row = await cursor.fetchone()
+        if row is None or not isinstance(row[0], bool):
+            raise RuntimeError("semantic manifest initialization returned an invalid result")
+        return row[0]
+
+    async def _published_manifest_row(
+        self,
+        connection: AsyncConnection,
+        *,
+        lock: bool = False,
+    ):
+        lock_clause = " FOR SHARE" if lock else ""
+        cursor = await self._execute_dict(
+            connection,
+            f"""
+            SELECT manifest_id, version, status, name, owner, content_hash, document
+            FROM ontology.semantic_manifest
+            WHERE status = 'published'
+            ORDER BY published_at DESC, version DESC, manifest_id
+            LIMIT 1{lock_clause}
+            """,
+        )
+        return await cursor.fetchone()
+
+    @staticmethod
+    def _semantic_manifest(row: dict) -> SemanticManifest:
+        manifest = SemanticManifest.model_validate(row["document"])
+        identity = (
+            row["manifest_id"],
+            row["version"],
+            row["status"],
+            row["name"],
+            row["owner"],
+            row["content_hash"],
+        )
+        if identity != (
+            manifest.manifest_id,
+            manifest.version,
+            manifest.status,
+            manifest.name,
+            manifest.owner,
+            manifest.content_hash,
+        ) or manifest.status != "published":
+            raise RuntimeError("Published semantic manifest identity is invalid")
+        return manifest
+
+    async def create_manifest_change(
+        self,
+        request: ManifestChangeRequest,
+        *,
+        principal: Principal,
+    ) -> ManifestChangeRequest:
+        async with self._principal_transaction(principal) as connection:
+            published_row = await self._published_manifest_row(connection, lock=True)
+            if published_row is None:
+                raise StaleChangeVersionError("manifest version is stale")
+            published = self._semantic_manifest(published_row)
+            if (
+                published.version != request.base_version
+                or published.manifest_id != request.document.manifest_id
+            ):
+                raise StaleChangeVersionError("manifest version is stale")
+            try:
+                await connection.execute(
+                    """
+                    INSERT INTO ontology.manifest_change_request (
+                        tenant_id, change_id, base_version, document, content_hash,
+                        reason, status, created_by_subject, reviewed_by_subject,
+                        review_reason, created_at, updated_at, submitted_at,
+                        reviewed_at, version
+                    ) VALUES (
+                        current_setting('ontology.tenant_id'), %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    self._manifest_change_parameters(request),
+                )
+            except UniqueViolation:
+                raise StaleChangeVersionError("manifest change conflicts with current data") from None
+        return request
+
+    async def get_manifest_change(
+        self,
+        change_id: str,
+        *,
+        principal: Principal,
+    ) -> ManifestChangeRequest:
+        async with self._principal_transaction(principal) as connection:
+            row = await self._get_manifest_change_row(connection, change_id)
+        if row is None:
+            raise LookupError("Manifest change was not found")
+        return self._manifest_change_request(row)
+
+    async def update_manifest_change(
+        self,
+        request: ManifestChangeRequest,
+        *,
+        expected_version: int,
+        principal: Principal,
+    ) -> ManifestChangeRequest:
+        async with self._principal_transaction(principal) as connection:
+            row = await self._get_manifest_change_row(connection, request.change_id, lock=True)
+            if row is None:
+                raise LookupError("Manifest change was not found")
+            current = self._manifest_change_request(row)
+            self._validate_manifest_change_update(current, request, expected_version)
+            await self._update_manifest_change_row(
+                connection,
+                request,
+                expected_version=expected_version,
+            )
+        return request
+
+    async def publish_manifest_change(
+        self,
+        request: ManifestChangeRequest,
+        published_manifest: SemanticManifest,
+        *,
+        expected_request_version: int,
+        expected_manifest_version: int,
+        principal: Principal,
+    ) -> ManifestChangeRequest:
+        try:
+            async with self._principal_transaction(principal) as connection:
+                cursor = await self._execute_dict(
+                    connection,
+                    """
+                    SELECT * FROM ontology.publish_semantic_manifest(
+                        %s, %s, %s, %s, %s, %s
+                    )
+                    """,
+                    (
+                        request.change_id,
+                        expected_request_version,
+                        expected_manifest_version,
+                        Jsonb(semantic_manifest_document(published_manifest)),
+                        request.reviewed_at,
+                        request.updated_at,
+                    ),
+                )
+                row = await cursor.fetchone()
+        except (SerializationFailure, UniqueViolation):
+            raise StaleChangeVersionError("manifest version is stale") from None
+        if row is None:
+            raise LookupError("Manifest change was not found")
+        return self._manifest_change_request(row)
 
     async def probe(self) -> None:
         async with self._pool.connection() as connection:
@@ -786,6 +965,29 @@ class PostgresOntologyGateway:
         )
         return await cursor.fetchone()
 
+    @classmethod
+    async def _get_manifest_change_row(
+        cls,
+        connection: AsyncConnection,
+        change_id: str,
+        *,
+        lock: bool = False,
+    ) -> dict | None:
+        lock_clause = " FOR UPDATE" if lock else ""
+        cursor = await cls._execute_dict(
+            connection,
+            f"""
+            SELECT tenant_id, change_id, base_version, document, content_hash,
+                   reason, status, created_by_subject, reviewed_by_subject,
+                   review_reason, created_at, updated_at, submitted_at,
+                   reviewed_at, version
+            FROM ontology.manifest_change_request
+            WHERE change_id = %s{lock_clause}
+            """,
+            (change_id,),
+        )
+        return await cursor.fetchone()
+
     @staticmethod
     def _source(
         kind: OntologyTargetKind,
@@ -819,6 +1021,90 @@ class PostgresOntologyGateway:
             return OntologyChangeRequest.model_validate(row)
         except ValidationError as exc:
             raise RuntimeError("Local Ontology change request is invalid") from exc
+
+    @staticmethod
+    def _manifest_change_request(row: dict) -> ManifestChangeRequest:
+        try:
+            return ManifestChangeRequest.model_validate(row)
+        except ValidationError as exc:
+            raise RuntimeError("Semantic manifest change request is invalid") from exc
+
+    @staticmethod
+    def _manifest_change_parameters(request: ManifestChangeRequest) -> tuple:
+        return (
+            request.change_id,
+            request.base_version,
+            Jsonb(semantic_manifest_document(request.document)),
+            request.content_hash,
+            request.reason,
+            request.status,
+            request.created_by_subject,
+            request.reviewed_by_subject,
+            request.review_reason,
+            request.created_at,
+            request.updated_at,
+            request.submitted_at,
+            request.reviewed_at,
+            request.version,
+        )
+
+    @staticmethod
+    def _validate_manifest_change_update(
+        current: ManifestChangeRequest,
+        requested: ManifestChangeRequest,
+        expected_version: int,
+    ) -> None:
+        if current.version != expected_version or requested.version != expected_version + 1:
+            raise StaleChangeVersionError("manifest change version is stale")
+        immutable_fields = (
+            "tenant_id",
+            "change_id",
+            "base_version",
+            "document",
+            "content_hash",
+            "reason",
+            "created_by_subject",
+            "created_at",
+        )
+        if any(
+            getattr(current, field) != getattr(requested, field)
+            for field in immutable_fields
+        ):
+            raise ValueError("manifest change identity fields must not change")
+
+    @staticmethod
+    async def _update_manifest_change_row(
+        connection: AsyncConnection,
+        request: ManifestChangeRequest,
+        *,
+        expected_version: int,
+    ) -> None:
+        updated = await connection.execute(
+            """
+            UPDATE ontology.manifest_change_request
+            SET status = %s,
+                reviewed_by_subject = %s,
+                review_reason = %s,
+                updated_at = %s,
+                submitted_at = %s,
+                reviewed_at = %s,
+                version = %s
+            WHERE change_id = %s AND version = %s
+            """,
+            (
+                request.status,
+                request.reviewed_by_subject,
+                request.review_reason,
+                request.updated_at,
+                request.submitted_at,
+                request.reviewed_at,
+                request.version,
+                request.change_id,
+                expected_version,
+            ),
+        )
+        if updated.rowcount != 1:
+            raise StaleChangeVersionError("manifest change version is stale")
 
     @staticmethod
     def _validate_change_update(

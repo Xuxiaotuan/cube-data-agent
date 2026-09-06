@@ -10,6 +10,15 @@ from app.cube.catalog import SemanticCatalog
 from app.cube.contracts import AnalysisPlan
 
 
+class SkillDimensionLimitError(ValueError):
+    """A safe, structured query constraint that a caller can correct."""
+
+    def __init__(self, skill_name: str, maximum: int, actual: int):
+        self.maximum = maximum
+        self.actual = actual
+        super().__init__(f"skill {skill_name} maximum dimensions is {maximum}")
+
+
 class SkillDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -92,9 +101,7 @@ class SkillRegistry:
         if plan.intent not in skill.supported_intents:
             raise ValueError(f"skill {skill_name} does not support intent: {plan.intent}")
         if len(plan.dimension_concepts) > skill.max_dimensions:
-            raise ValueError(
-                f"skill {skill_name} maximum dimensions is {skill.max_dimensions}"
-            )
+            raise SkillDimensionLimitError(skill_name, skill.max_dimensions, len(plan.dimension_concepts))
         return skill
 
     def validate_against_catalog(

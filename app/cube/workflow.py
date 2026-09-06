@@ -9,7 +9,7 @@ from typing import Any
 from app.agent.skills import SkillRegistry
 from app.agent.turn_operations import classify_turn_operation
 from app.analysis.executors import ExecutorRegistry
-from app.analysis.root_cause import build_root_cause_query_specs
+from app.analysis.root_cause import build_root_cause_query_specs, previous_period
 from app.cube.catalog import SemanticCatalog
 from app.cube.client import CubeClient
 from app.cube.contracts import (
@@ -26,6 +26,7 @@ from app.cube.contracts import (
 )
 from app.cube.query import CubeQueryCompiler, CubeQueryValidator
 from app.cube.tools import CubeTools
+from app.cube.member_guard import validate_query_members, require_members, result_members_for_query
 from app.state import AgentState
 from app.streaming import stream_llm_text
 
@@ -109,7 +110,17 @@ class CubeDataWorkflow:
         if state["turn_operation"].kind == "reset":
             return self._reset(state)
         state.update(await self._understand_question(state))
-        state.update(self._apply_turn_operation(state))
+        if state.get("requested_analysis_plan") is None:
+            state.update(self._apply_turn_operation(state))
+        if state.get("verified_business_filters"):
+            plan = state["analysis_plan"]
+            filters = {item.field: item for item in plan.filters}
+            for raw in state["verified_business_filters"]:
+                item = BusinessFilter.model_validate(raw)
+                if item.field in filters and filters[item.field] != item:
+                    raise ValueError("analysis filter conflicts with verified business binding")
+                filters[item.field] = item
+            state["analysis_plan"] = plan.model_copy(update={"filters": list(filters.values())})
         if state["analysis_plan"].date_range is None:
             state.update(self._clarify())
             return state
@@ -167,6 +178,8 @@ class CubeDataWorkflow:
         }
 
     async def _understand_question(self, state: AgentState) -> AgentState:
+        if state.get("requested_analysis_plan") is not None:
+            return {"analysis_plan": AnalysisPlan.model_validate(state["requested_analysis_plan"])}
         planner_context = self._planner_context(state)
         if self.planner:
             plan = self.planner(
@@ -320,7 +333,7 @@ class CubeDataWorkflow:
             state["analysis_plan"].intent,
             {},
         )
-        if pattern.get("measures"):
+        if pattern.get("measures") and not state["analysis_plan"].metric_concept:
             measures = [
                 self.catalog.resolve_concept(plan.view, member, "measure")
                 for member in pattern["measures"]
@@ -351,6 +364,22 @@ class CubeDataWorkflow:
                 plan,
                 rules[0] if rules else None,
             )
+        elif state["analysis_plan"].intent == "period_comparison":
+            if plan.date_range is None or plan.time_dimension is None:
+                raise ValueError("period comparison requires a date range and time dimension")
+            specs = [
+                AnalysisQuerySpec(
+                    query_id=period, role="baseline", period=period,
+                    measure=plan.measures[0],
+                    query=self.compiler.compile(plan.model_copy(update={
+                        "date_range": date_range, "granularity": None,
+                    })),
+                )
+                for period, date_range in (
+                    ("current", plan.date_range),
+                    ("previous", previous_period(*plan.date_range)),
+                )
+            ]
         else:
             specs = [
                 AnalysisQuerySpec(
@@ -377,6 +406,16 @@ class CubeDataWorkflow:
             }
             for spec in specs
         ]
+        allowed = state.get("allowed_cube_members")
+        for item in compiled:
+            validate_query_members(item["query"], set(allowed) if allowed is not None else None)
+            for validity in state.get("verified_binding_validity", []):
+                for dimension in item["query"].get("timeDimensions", []):
+                    start, end = (date.fromisoformat(value) for value in dimension["dateRange"])
+                    if start < date.fromisoformat(validity["valid_from"]) or (
+                        validity.get("valid_to") and end > date.fromisoformat(validity["valid_to"])
+                    ):
+                        raise ValueError("business binding does not cover compiled query time range")
         return {
             "cube_query": compiled[0]["query"],
             "cube_queries": compiled,
@@ -389,7 +428,11 @@ class CubeDataWorkflow:
         async def run_one(item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             async with semaphore:
                 query = CubeQuery.model_validate(item["query"])
-                return item["name"], await self.cube_tools.execute_cube_query(query)
+                result = await self.cube_tools.execute_cube_query(query)
+                permitted = result_members_for_query(item["query"])
+                for row in result.get("data", []):
+                    require_members(set(row), permitted)
+                return item["name"], result
 
         pairs = await asyncio.gather(
             *(run_one(item) for item in state["cube_queries"])
@@ -479,6 +522,12 @@ class CubeDataWorkflow:
                 self.answerer,
                 messages,
                 on_text=self.text_emitter,
+            )
+        elif state["analysis_plan"].intent == "period_comparison":
+            counts = {item.query_id: item.row_count for item in state["evidence_pack"].result_sets}
+            answer = (
+                f"查询完成，本期返回 {counts['current']} 行，上期返回 {counts['previous']} 行；"
+                "各期数据及日期见对应结果表。"
             )
         elif not data:
             answer = "查询成功，但当前时间范围没有数据。"

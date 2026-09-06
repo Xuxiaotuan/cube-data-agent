@@ -14,7 +14,7 @@ cubes:
         meta:
           ai_context:
             definition: 已完成订单的净销售额，支付金额扣除退款金额。
-            use_when: [销售额, 收入, 营收, GMV净额, 净收入]
+            use_when: [销售额, 净销售额, 收入, 营收, GMV净额, 净收入]
             do_not_use_when: [支付金额, 原始金额, 退款金额]
             constraints:
               required_filter: order_status = completed

@@ -7,6 +7,10 @@ class AgentState(TypedDict, total=False):
     question: str
     request_principal: dict[str, str | None]
     semantic_context: dict[str, Any]
+    requested_analysis_plan: dict[str, Any]
+    allowed_cube_members: list[str] | None
+    verified_business_filters: list[dict[str, Any]]
+    verified_binding_validity: list[dict[str, str | None]]
     semantic_frame: SemanticFrame | None
     turn_operation: TurnOperation
     turn_patch: TurnPatch

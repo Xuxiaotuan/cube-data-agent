@@ -1,0 +1,73 @@
+{
+  "manifest_id": "sales-ontology-manifest",
+  "version": 1,
+  "status": "published",
+  "name": "销售分析与活动治理语义清单",
+  "owner": "sales-analytics",
+  "content_hash": "91a1212504892b8c83b5ebac2fe03f0c3ae8b12c60db2043adecd133f3ea05c3",
+  "capabilities": [
+    {"capability_id": "sales_lookup", "name": "销售查询", "description": "按受治理的销售指标、时间和维度查询事实。", "outcome": "返回可回放的 Cube 数字事实，不推断业务因果。", "object_type_ids": [], "relation_type_ids": [], "event_type_ids": [], "action_type_ids": [], "cube_semantic_ids": ["net_revenue", "order_count", "average_order_value", "order_date", "sales_region", "sales_channel", "product_category"], "rule_ids": ["fact"], "depends_on_capability_ids": []},
+    {"capability_id": "driver_analysis", "name": "销售驱动分析", "description": "用销售额、订单量和客单价按区域、渠道或商品类目做确定性拆分。", "outcome": "返回贡献项和计算依据；未读取业务对象时不得归因于活动。", "object_type_ids": [], "relation_type_ids": [], "event_type_ids": [], "action_type_ids": [], "cube_semantic_ids": ["net_revenue", "order_count", "average_order_value", "order_date", "sales_region", "sales_channel", "product_category"], "rule_ids": ["fact"], "depends_on_capability_ids": ["sales_lookup"]},
+    {"capability_id": "campaign_impact_analysis", "name": "活动影响分析", "description": "把已验证的销售变化与按需加载的活动对象、关系、事件和维度绑定并列分析。", "outcome": "返回事实和关联；任何影响解释只能作为待确认假设。", "object_type_ids": ["region", "product_category", "campaign", "sales_channel", "customer_segment"], "relation_type_ids": ["campaign_active_in_region", "campaign_targets_product_category", "campaign_uses_sales_channel", "campaign_targets_customer_segment"], "event_type_ids": ["campaign_started", "campaign_ended_early", "campaign_ended"], "action_type_ids": [], "cube_semantic_ids": ["net_revenue", "order_count", "average_order_value", "order_date", "sales_region", "sales_channel", "product_category"], "rule_ids": ["fact", "association", "hypothesis"], "depends_on_capability_ids": ["sales_lookup", "driver_analysis"]},
+    {"capability_id": "campaign_review", "name": "活动复核", "description": "对具有已验证关联和建议的活动创建复核提议，并将确认、取消或对账保留给独立受权命令。", "outcome": "得到具有主体、租户、版本和幂等键约束的活动复核状态；Agent 不可自行确认。", "object_type_ids": ["campaign"], "relation_type_ids": ["campaign_active_in_region", "campaign_targets_product_category"], "event_type_ids": ["campaign_ended_early", "campaign_review_completed"], "action_type_ids": ["campaign_review_proposal", "campaign_review_confirmation"], "cube_semantic_ids": [], "rule_ids": ["association", "hypothesis", "recommendation"], "depends_on_capability_ids": ["campaign_impact_analysis"]}
+  ],
+  "object_types": [
+    {"object_type_id": "region", "name": "区域", "description": "销售归属的业务区域；本定义不包含区域实例，实例按需从受权 Ontology 读取。", "key_property": "region_id", "properties": [{"property_id": "region_id", "name": "区域标识", "description": "稳定的区域对象标识。", "data_type": "string", "required": true}, {"property_id": "name", "name": "区域名称", "description": "可绑定到 sales.region 的显示名称。", "data_type": "string", "required": true}]},
+    {"object_type_id": "product_category", "name": "商品类目", "description": "商品一级类目；本定义不包含类目实例，实例按需从受权 Ontology 读取。", "key_property": "product_category_id", "properties": [{"property_id": "product_category_id", "name": "类目标识", "description": "稳定的商品类目对象标识。", "data_type": "string", "required": true}, {"property_id": "name", "name": "类目名称", "description": "可绑定到 sales.product_category 的显示名称。", "data_type": "string", "required": true}]},
+    {"object_type_id": "campaign", "name": "活动", "description": "有生效区间的营销活动；本定义不包含活动实例或事件实例，均按需读取。", "key_property": "campaign_id", "properties": [{"property_id": "campaign_id", "name": "活动标识", "description": "稳定的活动对象标识。", "data_type": "string", "required": true}, {"property_id": "name", "name": "活动名称", "description": "活动显示名称。", "data_type": "string", "required": true}, {"property_id": "valid_from", "name": "生效开始日", "description": "活动有效期开始。", "data_type": "date", "required": true}, {"property_id": "valid_to", "name": "生效结束日", "description": "活动有效期结束，可为空。", "data_type": "date", "required": false}]},
+    {"object_type_id": "sales_channel", "name": "销售渠道", "description": "订单来源渠道的定义；当前销售 Cube 有 sales.channel，但此 POC 尚未持久化渠道对象或 Binding 实例。", "key_property": "sales_channel_id", "properties": [{"property_id": "sales_channel_id", "name": "渠道标识", "description": "稳定的渠道对象标识。", "data_type": "string", "required": true}, {"property_id": "name", "name": "渠道名称", "description": "与销售渠道维度相同语义的显示名称。", "data_type": "string", "required": true}]},
+    {"object_type_id": "customer_segment", "name": "客户分群", "description": "面向活动目标或分析解释的客户分群定义；当前销售 Cube 未提供该维度，也不包含分群实例。", "key_property": "customer_segment_id", "properties": [{"property_id": "customer_segment_id", "name": "分群标识", "description": "稳定的客户分群对象标识。", "data_type": "string", "required": true}, {"property_id": "name", "name": "分群名称", "description": "客户分群显示名称。", "data_type": "string", "required": true}]}
+  ],
+  "relation_types": [
+    {"relation_type_id": "campaign_active_in_region", "name": "活动在区域生效", "description": "活动在给定有效期内覆盖该区域。", "source_object_type_id": "campaign", "target_object_type_id": "region", "cardinality": "many_to_many"},
+    {"relation_type_id": "campaign_targets_product_category", "name": "活动面向商品类目", "description": "活动在给定有效期内以该商品类目为目标。", "source_object_type_id": "campaign", "target_object_type_id": "product_category", "cardinality": "many_to_many"},
+    {"relation_type_id": "campaign_uses_sales_channel", "name": "活动使用销售渠道", "description": "活动在给定有效期内通过该渠道触达或成交。", "source_object_type_id": "campaign", "target_object_type_id": "sales_channel", "cardinality": "many_to_many"},
+    {"relation_type_id": "campaign_targets_customer_segment", "name": "活动面向客户分群", "description": "活动在给定有效期内以该客户分群为目标。", "source_object_type_id": "campaign", "target_object_type_id": "customer_segment", "cardinality": "many_to_many"},
+    {"relation_type_id": "region_offers_product_category", "name": "区域销售商品类目", "description": "该区域在给定有效期内销售该商品类目。", "source_object_type_id": "region", "target_object_type_id": "product_category", "cardinality": "many_to_many"},
+    {"relation_type_id": "sales_channel_serves_region", "name": "销售渠道服务区域", "description": "该销售渠道在给定有效期内服务该区域。", "source_object_type_id": "sales_channel", "target_object_type_id": "region", "cardinality": "many_to_many"},
+    {"relation_type_id": "customer_segment_purchases_product_category", "name": "客户分群购买商品类目", "description": "该客户分群在给定有效期内购买或被定义为购买该商品类目。", "source_object_type_id": "customer_segment", "target_object_type_id": "product_category", "cardinality": "many_to_many"},
+    {"relation_type_id": "customer_segment_uses_sales_channel", "name": "客户分群使用销售渠道", "description": "该客户分群在给定有效期内通过该渠道成交或被定义为该渠道目标。", "source_object_type_id": "customer_segment", "target_object_type_id": "sales_channel", "cardinality": "many_to_many"}
+  ],
+  "event_types": [
+    {"event_type_id": "campaign_started", "name": "活动开始", "description": "活动在 Asia/Shanghai 业务日期开始生效。", "subject_object_type_id": "campaign", "properties": [{"property_id": "occurred_at", "name": "发生时间", "description": "带时区的事件发生时间。", "data_type": "datetime", "required": true}]},
+    {"event_type_id": "campaign_ended_early", "name": "活动提前结束", "description": "实际结束日早于计划结束日；事件时间的 Asia/Shanghai 日期必须等于实际结束日。", "subject_object_type_id": "campaign", "properties": [{"property_id": "occurred_at", "name": "发生时间", "description": "带时区的事件发生时间。", "data_type": "datetime", "required": true}, {"property_id": "planned_end_on", "name": "计划结束日", "description": "原计划结束日期。", "data_type": "date", "required": true}, {"property_id": "actual_end_on", "name": "实际结束日", "description": "实际提前结束日期。", "data_type": "date", "required": true}]},
+    {"event_type_id": "campaign_ended", "name": "活动结束", "description": "活动在计划或记录的结束日结束。", "subject_object_type_id": "campaign", "properties": [{"property_id": "occurred_at", "name": "发生时间", "description": "带时区的事件发生时间。", "data_type": "datetime", "required": true}]},
+    {"event_type_id": "campaign_review_completed", "name": "活动复核完成", "description": "已确认的活动复核进入成功或失败终态；未知状态必须走对账。", "subject_object_type_id": "campaign", "properties": [{"property_id": "status", "name": "复核状态", "description": "成功、失败或需对账的记录状态。", "data_type": "string", "required": true}]}
+  ],
+  "action_types": [
+    {"action_type_id": "campaign_review_proposal", "name": "创建活动复核提议", "description": "从已验证的 recommendation 生成 campaign_review 的 awaiting_confirmation 记录；需要稳定主体和租户及租户范围幂等键。", "target_object_type_id": "campaign", "required_scope": "campaign:review", "confirmation_required": true, "rule_ids": ["recommendation"]},
+    {"action_type_id": "campaign_review_confirmation", "name": "确认、取消或对账活动复核", "description": "独立 HTTP 命令以当前乐观版本确认或取消提议；不确定的远端结果必须对账。", "target_object_type_id": "campaign", "required_scope": "action:confirm", "confirmation_required": true, "rule_ids": ["recommendation"]}
+  ],
+  "cube_semantics": {
+    "view": "sales",
+    "authority": "Cube owns measures, dimensions, filters, aggregation, time semantics, and analytical numbers.",
+    "measures": [
+      {"semantic_id": "net_revenue", "cube_member_id": "sales.net_revenue", "name": "净销售额", "description": "已完成订单的支付金额扣除退款金额；聚合为 sum，币种 CNY，强制 order_status = completed。", "data_type": "number", "aggregation": "sum", "currency": "CNY", "required_filter": "order_status = completed", "caveats": ["不包含未完成订单", "已扣除退款", "不得与原始支付金额混用"]},
+      {"semantic_id": "order_count", "cube_member_id": "sales.order_count", "name": "订单量", "description": "已完成订单的去重订单数；聚合为 count_distinct，强制 order_status = completed。", "data_type": "number", "aggregation": "count_distinct", "required_filter": "order_status = completed"},
+      {"semantic_id": "average_order_value", "cube_member_id": "sales.average_order_value", "name": "平均客单价", "description": "净销售额除以已完成订单量；订单量为 0 时结果为空。", "data_type": "number", "caveats": ["订单量为0时结果为空"]}
+    ],
+    "dimensions": [
+      {"semantic_id": "order_date", "cube_member_id": "sales.order_date", "name": "订单日期", "description": "销售分析的默认时间维度。", "data_type": "date"},
+      {"semantic_id": "sales_region", "cube_member_id": "sales.region", "name": "区域", "description": "销售所属区域。", "data_type": "string"},
+      {"semantic_id": "sales_channel", "cube_member_id": "sales.channel", "name": "渠道", "description": "订单来源渠道。", "data_type": "string"},
+      {"semantic_id": "product_category", "cube_member_id": "sales.product_category", "name": "商品类目", "description": "商品一级类目。", "data_type": "string"},
+      {"semantic_id": "product_name", "cube_member_id": "sales.product_name", "name": "商品名称", "description": "高基数维度，只在明确请求时使用。", "data_type": "string"}
+    ],
+    "constraints": {"required_time_range": true, "default_measure": "sales.net_revenue", "default_time_dimension": "sales.order_date", "allowed_granularities": ["day", "week", "month", "quarter", "year"], "preferred_dimensions": ["sales.region", "sales.channel", "sales.product_category"], "forbidden_dimensions": ["sales.product_name"], "max_measures": 5, "max_dimensions": 3, "max_rows": 500, "timezone": "Asia/Shanghai", "supported_intents": ["metric_lookup", "trend", "breakdown", "period_comparison", "root_cause"]}
+  },
+  "bindings": [
+    {"binding_id": "region_name_to_sales_region", "object_type_id": "region", "property_id": "name", "cube_semantic_id": "sales_region"},
+    {"binding_id": "product_category_name_to_sales_product_category", "object_type_id": "product_category", "property_id": "name", "cube_semantic_id": "product_category"}
+  ],
+  "rules": [
+    {"rule_id": "fact", "name": "事实只由直接证据支持", "description": "事实必须由可回放 Cube 行、确定性计算或已发布 Ontology 记录支持；不得把模型解释当作事实。", "claim_type": "fact"},
+    {"rule_id": "association", "name": "关联不等于因果", "description": "关联必须同时引用 Cube 与 Ontology 证据，并通过时间、Binding 和引用校验；关联不证明因果。", "claim_type": "association"},
+    {"rule_id": "hypothesis", "name": "假设必须待确认", "description": "假设必须依赖已支持的关联，显式标为待确认，不得表述为已证实原因。", "claim_type": "hypothesis"},
+    {"rule_id": "recommendation", "name": "建议不等于执行", "description": "建议必须依赖已支持的事实、关联或假设；确认、取消和对账必须经受权命令。", "claim_type": "recommendation"}
+  ],
+  "examples": [
+    {"example_id": "sales-lookup-example", "question": "查询 2026 年 7 月销售额，按区域拆分。", "capability_id": "sales_lookup", "expected_behavior": "使用 sales.net_revenue、sales.region 和 sales.order_date 的受治理查询；只陈述回放结果支持的数字事实。"},
+    {"example_id": "campaign-impact-example", "question": "2026 年 7 月华南销售变化是否与夏季促销提前结束有关？", "capability_id": "campaign_impact_analysis", "expected_behavior": "按需读取实例并校验 Cube、Ontology、时间和 Binding；可陈述关联，活动影响只能写为待确认假设。"},
+    {"example_id": "campaign-review-example", "question": "为夏季促销提前结束创建复核建议。", "capability_id": "campaign_review", "expected_behavior": "仅创建 awaiting_confirmation 提议；Agent 不确认、取消或绕过幂等和版本检查。"}
+  ]
+}

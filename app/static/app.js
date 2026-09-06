@@ -9,6 +9,20 @@ const conversationView = document.querySelector("#conversation-view");
 const semanticWorkspace = document.querySelector("#semantic-workspace");
 const conversationNav = document.querySelector("#conversation-nav");
 const semanticNav = document.querySelector("#semantic-nav");
+const ontologyWorkspaceModeCapability = document.querySelector("#ontology-workspace-mode-capability");
+const ontologyWorkspaceModeBusiness = document.querySelector("#ontology-workspace-mode-business");
+const capabilityWorkbench = document.querySelector("#capability-workbench");
+const businessTopologyPanel = document.querySelector("#business-topology-panel");
+const manifestIdentity = document.querySelector("#manifest-identity");
+const capabilitySearch = document.querySelector("#capability-search");
+const capabilityList = document.querySelector("#capability-list");
+const capabilityListStatus = document.querySelector("#capability-list-status");
+const capabilitySemantics = document.querySelector("#capability-semantics");
+const capabilityExecutionGraph = document.querySelector("#capability-execution-graph");
+const capabilityOutcomeGraph = document.querySelector("#capability-outcome-graph");
+const manifestReviewChangeId = document.querySelector("#manifest-review-change-id");
+const loadManifestChangeButton = document.querySelector("#load-manifest-change");
+const manifestChangeReview = document.querySelector("#manifest-change-review");
 const ontologyTopology = document.querySelector("#ontology-topology");
 const ontologyTopologyStats = document.querySelector("#ontology-topology-stats");
 const refreshOntologyTopologyButton = document.querySelector("#refresh-ontology-topology");
@@ -57,9 +71,16 @@ let ontologyTopologyData = null;
 let ontologyViews = [];
 let ontologyViewId = "all";
 let ontologyFocusKey = null;
+let ontologyWorkspaceMode = "capability";
+let ontologyManifestLoaded = false;
+let ontologyManifest = null;
+let ontologyRuntimeSupport = null;
+let ontologyCapabilityId = null;
 const changeOriginQuestions = new Map();
 const ontologyKinds = ["object", "link", "event", "binding", "metric_reference"];
 const maxVisibleOntologyNodes = 30;
+const maxVisibleCapabilities = 30;
+const manifestIdPattern = /^[a-z][a-z0-9_-]*$/;
 
 const semanticLabels = {
   object_id: "业务对象 ID / Object ID",
@@ -768,6 +789,845 @@ async function loadOntologyChange(changeId = ontologyReviewChangeId.value.trim()
   } finally { loadOntologyChangeButton.disabled = false; }
 }
 
+function manifestCapabilityId(capability, index = 0) {
+  return String(capability?.capability_id || capability?.id || capability?.name || `capability-${index + 1}`);
+}
+
+function manifestCapabilityName(capability, index = 0) {
+  return String(capability?.name || capability?.label || manifestCapabilityId(capability, index));
+}
+
+function capabilityValues(value) {
+  if (Array.isArray(value)) return value.flatMap(capabilityValues);
+  if (value === null || value === undefined || value === "") return [];
+  return [value];
+}
+
+function capabilityText(value) {
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (value && typeof value === "object") return String(value.name || value.label || value.title || value.id || value.capability_id || value.object_type_id || value.member_id || "");
+  return "";
+}
+
+function manifestCapabilities(manifest = ontologyManifest) {
+  return Array.isArray(manifest?.capabilities) ? manifest.capabilities.filter((capability) => capability && typeof capability === "object") : [];
+}
+
+function manifestDefinition(entries, idField, id) {
+  return (Array.isArray(entries) ? entries : []).find((entry) => entry?.[idField] === id) || null;
+}
+
+function manifestCubeSemantic(id) {
+  const catalog = ontologyManifest?.cube_semantics || {};
+  return [catalog.measures, catalog.dimensions, catalog.constraints].flatMap(capabilityValues)
+    .find((entry) => entry?.semantic_id === id) || null;
+}
+
+function capabilityDependencies(capability) {
+  const dependencies = [];
+  const add = (values, { entries, idField, kind, resolve } = {}) => {
+    capabilityValues(values).forEach((value) => {
+      const id = capabilityText(value);
+      if (!id) return;
+      const definition = resolve ? resolve(id) : manifestDefinition(entries, idField, id);
+      dependencies.push({
+        id,
+        kind: kind || "dependency",
+        label: definition?.name || id,
+        topologyQuery: definition?.cube_member_id || id,
+      });
+    });
+  };
+  add([capability?.dependencies, capability?.dependency_ids, capability?.requires, capability?.inputs]);
+  add(capability?.depends_on_capability_ids, { entries: manifestCapabilities(), idField: "capability_id", kind: "capability" });
+  add(capability?.object_type_ids, { entries: ontologyManifest?.object_types, idField: "object_type_id", kind: "object" });
+  add(capability?.relation_type_ids, { entries: ontologyManifest?.relation_types, idField: "relation_type_id", kind: "relation" });
+  add(capability?.event_type_ids, { entries: ontologyManifest?.event_types, idField: "event_type_id", kind: "event" });
+  add(capability?.action_type_ids, { entries: ontologyManifest?.action_types, idField: "action_type_id", kind: "action" });
+  add(capability?.cube_semantic_ids, { kind: "cube", resolve: manifestCubeSemantic });
+  add(capability?.rule_ids, { entries: ontologyManifest?.rules, idField: "rule_id", kind: "rule" });
+  return dependencies.filter((dependency, index) => dependencies.findIndex((item) => `${item.kind}:${item.id}` === `${dependency.kind}:${dependency.id}`) === index);
+}
+
+function capabilityOutcomes(capability) {
+  return [capability?.outcome, capability?.outcomes, capability?.expected_outcome]
+    .flatMap(capabilityValues)
+    .map(capabilityText)
+    .filter(Boolean);
+}
+
+function capabilityDescription(capability) {
+  return String(capability?.what_it_does || capability?.description || capability?.summary || "该能力尚未提供可展示的业务说明。");
+}
+
+function capabilitySearchText(capability, index) {
+  return [
+    manifestCapabilityId(capability, index), manifestCapabilityName(capability, index), capabilityDescription(capability),
+    ...capabilityDependencies(capability).map((dependency) => dependency.id), ...capabilityOutcomes(capability),
+  ].join(" ").toLocaleLowerCase();
+}
+
+function projectManifestCapabilities(manifest, options = {}) {
+  const query = String(options.query || "").trim().toLocaleLowerCase();
+  const maxItems = Number.isInteger(options.maxItems) ? options.maxItems : maxVisibleCapabilities;
+  const matches = manifestCapabilities(manifest).map((capability, index) => ({ capability, index, id: manifestCapabilityId(capability, index) }))
+    .filter((item) => !query || capabilitySearchText(item.capability, item.index).includes(query));
+  const items = matches.slice(0, Math.max(maxItems, 1));
+  return { items, total: matches.length, truncated: matches.length > items.length };
+}
+
+function capabilityById(id) {
+  return manifestCapabilities().map((capability, index) => ({ capability, index, id: manifestCapabilityId(capability, index) })).find((item) => item.id === id) || null;
+}
+
+function capabilityDependencyLabel(dependency) {
+  const capability = capabilityById(dependency.id);
+  return capability ? manifestCapabilityName(capability.capability, capability.index) : dependency.label;
+}
+
+const dependencyKindLabels = {
+  capability: "能力依赖 / Capabilities",
+  object: "对象类型 / Object types",
+  relation: "关系类型 / Relations",
+  event: "事件类型 / Events",
+  action: "动作类型 / Actions",
+  cube: "Cube 语义 / Cube semantics",
+  rule: "治理规则 / Rules",
+  dependency: "其他声明 / Other declarations",
+};
+
+function selectCapabilityGraphNode(dependency) {
+  if (dependency.kind === "capability") {
+    ontologyCapabilityId = dependency.id;
+    if (capabilitySearch) capabilitySearch.value = "";
+    renderCapabilityWorkspace();
+    capabilityList?.querySelector(`[data-capability-id='${dependency.id}']`)?.focus();
+    return;
+  }
+  openCapabilityDependency(dependency);
+}
+
+function capabilityGraphNode({ id, label, kind, root = false, muted = false }) {
+  const node = document.createElement("button"); node.type = "button";
+  node.className = "capability-graph-node";
+  if (muted) node.classList.add("is-muted");
+  node.setAttribute(root ? "data-capability-root" : "data-node-id", id);
+  node.setAttribute("aria-label", root ? `当前能力：${label}` : `${dependencyKindLabels[kind] || "依赖"}：${label}`);
+  node.textContent = label;
+  if (root) node.setAttribute("aria-current", "true");
+  return node;
+}
+
+function renderCapabilityGraph(capability, type) {
+  const root = document.createElement("section"); root.className = `capability-graph capability-${type}-graph`;
+  const isDependencyGraph = type === "execution";
+  const title = document.createElement("h3"); title.textContent = isDependencyGraph ? "声明依赖 / Declared dependencies" : "预期结果 / Outcomes"; root.appendChild(title);
+  const selectedId = manifestCapabilityId(capability);
+  const selected = manifestCapabilityName(capability);
+  const flow = document.createElement("div"); flow.className = "capability-graph-flow";
+  const selectedNode = capabilityGraphNode({ id: selectedId, label: selected, kind: "capability", root: true });
+  selectedNode.addEventListener("click", () => capabilityList?.querySelector(`[data-capability-id='${selectedId}']`)?.focus());
+  flow.appendChild(selectedNode);
+  const connector = document.createElement("span"); connector.className = "capability-graph-connector";
+  connector.textContent = isDependencyGraph ? "依赖 / depends on" : "产生 / produces"; flow.appendChild(connector);
+  const groups = document.createElement("div"); groups.className = "capability-graph-groups";
+  if (isDependencyGraph) {
+    const dependencies = capabilityDependencies(capability);
+    const byKind = new Map();
+    dependencies.forEach((dependency) => {
+      if (!byKind.has(dependency.kind)) byKind.set(dependency.kind, []);
+      byKind.get(dependency.kind).push(dependency);
+    });
+    if (!dependencies.length) {
+      groups.appendChild(capabilityGraphNode({ id: "none", label: "无声明依赖 / No declared dependency", kind: "dependency", muted: true }));
+    } else {
+      byKind.forEach((items, kind) => {
+        const group = document.createElement("section"); group.className = "capability-dependency-group"; group.setAttribute("data-dependency-kind", kind);
+        const heading = document.createElement("h4"); heading.textContent = dependencyKindLabels[kind] || dependencyKindLabels.dependency; group.appendChild(heading);
+        const nodes = document.createElement("div"); nodes.className = "capability-dependency-nodes";
+        items.forEach((dependency) => {
+          const node = capabilityGraphNode({ id: dependency.id, label: capabilityDependencyLabel(dependency), kind });
+          node.addEventListener("click", () => selectCapabilityGraphNode(dependency)); nodes.appendChild(node);
+        });
+        group.appendChild(nodes); groups.appendChild(group);
+      });
+    }
+  } else {
+    const outcomes = capabilityOutcomes(capability);
+    (outcomes.length ? outcomes : ["无声明结果 / No declared outcome"]).forEach((label, index) => {
+      const node = capabilityGraphNode({ id: `outcome-${index + 1}`, label, kind: "outcome", muted: !outcomes.length });
+      node.setAttribute("aria-label", `预期结果：${label}`); groups.appendChild(node);
+    });
+  }
+  flow.appendChild(groups); root.appendChild(flow);
+  return root;
+}
+
+async function openCapabilityDependency(dependency) {
+  showOntologyWorkspaceMode("business");
+  if (!ontologyTopologyLoaded) await loadOntologyTopology();
+  if (ontologySearch) ontologySearch.value = dependency.topologyQuery || dependency.id;
+  ontologyFocusKey = null;
+  renderOntologyWorkspace();
+  ontologySearch?.focus();
+}
+
+const runtimeSupportFields = {
+  object: "object_type_ids",
+  relation: "relation_type_ids",
+  event: "event_type_ids",
+  action: "action_type_ids",
+};
+
+function definitionRuntimeStatus(kind, id) {
+  const field = runtimeSupportFields[kind];
+  if (!field) return "definition";
+  if (!ontologyRuntimeSupport || !Array.isArray(ontologyRuntimeSupport[field])) return "unknown";
+  return ontologyRuntimeSupport[field].includes(id) ? "supported" : "definition_only";
+}
+
+function capabilityRuntimeNotice(capability) {
+  const unsupported = capabilityDependencies(capability)
+    .filter((dependency) => definitionRuntimeStatus(dependency.kind, dependency.id) === "definition_only")
+    .map((dependency) => dependency.id);
+  if (unsupported.length) return `仅定义 / Definition only：${unsupported.join("、")} 尚未声明运行支持；保存定义不会创建实例或安装执行能力。`;
+  const runtimeKinds = capabilityDependencies(capability).filter((dependency) => runtimeSupportFields[dependency.kind]);
+  if (runtimeKinds.some((dependency) => definitionRuntimeStatus(dependency.kind, dependency.id) === "unknown")) {
+    return "运行支持状态未知；此处展示的是定义，不能据此推断运行时已支持。";
+  }
+  return "运行支持边界已由当前 context 声明；定义变更仍不会创建实例或安装执行能力。";
+}
+
+function renderCapabilitySemantics(capability, index) {
+  const root = document.createElement("article"); root.className = "capability-semantic-card";
+  const heading = document.createElement("h3"); heading.textContent = manifestCapabilityName(capability, index); root.appendChild(heading);
+  const identity = document.createElement("p"); identity.className = "capability-id"; identity.textContent = `能力 ID / Capability ID · ${manifestCapabilityId(capability, index)}`; root.appendChild(identity);
+  const runtimeNotice = document.createElement("p"); runtimeNotice.className = "definition-runtime-notice"; runtimeNotice.textContent = capabilityRuntimeNotice(capability); root.appendChild(runtimeNotice);
+  const what = document.createElement("section"); const whatTitle = document.createElement("h4"); whatTitle.textContent = "它做什么 / What it does";
+  const whatCopy = document.createElement("p"); whatCopy.textContent = capabilityDescription(capability); what.appendChild(whatTitle); what.appendChild(whatCopy); root.appendChild(what);
+  const outcomes = capabilityOutcomes(capability);
+  const outcome = document.createElement("section"); const outcomeTitle = document.createElement("h4"); outcomeTitle.textContent = "结果 / Outcome";
+  const outcomeCopy = document.createElement("p"); outcomeCopy.textContent = outcomes.join("；") || "尚未声明预期结果。"; outcome.appendChild(outcomeTitle); outcome.appendChild(outcomeCopy); root.appendChild(outcome);
+  const dependencies = capabilityDependencies(capability);
+  const dependencySection = document.createElement("section"); const dependencyTitle = document.createElement("h4"); dependencyTitle.textContent = "业务依赖 / Business dependencies"; dependencySection.appendChild(dependencyTitle);
+  if (!dependencies.length) {
+    const empty = document.createElement("p"); empty.textContent = "未声明可跳转的业务依赖。"; dependencySection.appendChild(empty);
+  } else {
+    const links = document.createElement("div"); links.className = "capability-dependencies";
+    dependencies.forEach((dependency) => {
+      const link = document.createElement("button"); link.type = "button"; link.textContent = `${capabilityDependencyLabel(dependency)} ↗`;
+      link.setAttribute("data-topology-query", dependency.id); link.addEventListener("click", () => openCapabilityDependency(dependency)); links.appendChild(link);
+    });
+    dependencySection.appendChild(links);
+  }
+  root.appendChild(dependencySection);
+  const controls = document.createElement("div"); controls.className = "capability-edit-controls";
+  const edit = document.createElement("button"); edit.type = "button"; edit.setAttribute("data-action", "edit-capability"); edit.textContent = "提出修改 / Propose change";
+  edit.addEventListener("click", () => capabilitySemantics.replaceChildren(renderCapabilityEditForm(capability, index)));
+  const editDefinitions = document.createElement("button"); editDefinitions.type = "button"; editDefinitions.setAttribute("data-action", "edit-manifest-definitions"); editDefinitions.textContent = "编辑完整定义 / Edit definitions";
+  editDefinitions.addEventListener("click", () => capabilitySemantics.replaceChildren(renderManifestDefinitionEditor()));
+  controls.appendChild(edit); controls.appendChild(editDefinitions); root.appendChild(controls);
+  return root;
+}
+
+function canonicalManifestValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalManifestValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalManifestValue(value[key])]));
+}
+
+function nextManifestVersion(version) {
+  const current = Number(version);
+  if (!Number.isInteger(current) || current < 1) throw new Error("当前 manifest 版本无效，无法创建草稿。");
+  return current + 1;
+}
+
+async function sha256ManifestDocument(document) {
+  if (!crypto?.subtle?.digest) throw new Error("当前浏览器不支持 Web Crypto，无法创建草稿哈希。");
+  const source = { ...document }; delete source.content_hash;
+  const bytes = new TextEncoder().encode(JSON.stringify(canonicalManifestValue(source)));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function buildCapabilityManifestDraft({ capabilityId, description, outcome }) {
+  if (!ontologyManifest) throw new Error("请先加载当前已发布 manifest。");
+  const document = JSON.parse(JSON.stringify(ontologyManifest));
+  const capability = document.capabilities?.find((item) => item.capability_id === capabilityId);
+  if (!capability) throw new Error("当前 manifest 中找不到该能力。");
+  capability.description = description;
+  capability.outcome = outcome;
+  document.version = nextManifestVersion(ontologyManifest.version);
+  document.status = "draft";
+  document.content_hash = await sha256ManifestDocument(document);
+  return document;
+}
+
+function appendCapabilityEditField(form, { field, label, value, readOnly = false, multiline = false }) {
+  const wrapper = document.createElement("label"); wrapper.className = "capability-edit-field"; wrapper.textContent = label;
+  const control = document.createElement(multiline ? "textarea" : "input");
+  control.setAttribute("data-field", field); control.value = String(value ?? ""); control.readOnly = readOnly;
+  if (multiline) control.rows = 3;
+  wrapper.appendChild(control); form.appendChild(wrapper);
+  return control;
+}
+
+const manifestDefinitionSections = [
+  ["capabilities", "能力 / Capabilities", "capability_id"],
+  ["object_types", "对象类型与属性 / Object types & properties", "object_type_id"],
+  ["relation_types", "关系与端点 / Relations & endpoints", "relation_type_id"],
+  ["event_types", "事件 / Events", "event_type_id"],
+  ["action_types", "动作定义 / Actions", "action_type_id"],
+  ["bindings", "Cube 绑定 / Bindings", "binding_id"],
+  ["rules", "治理规则 / Rules", "rule_id"],
+];
+
+const propertyDataTypes = ["string", "integer", "number", "boolean", "date", "datetime"];
+
+function appendStructuredField(container, item, { field, label, choices, multiline = false, boolean = false, refreshOnCommit = false, focusKey = "", commit }, onChange) {
+  const wrapper = document.createElement("label"); wrapper.className = "definition-field"; wrapper.textContent = label;
+  let control;
+  if (choices || boolean) {
+    control = document.createElement("select");
+    const values = boolean ? [["true", "是 / Yes"], ["false", "否 / No"]] : choices;
+    values.forEach(([value, text]) => {
+      const option = document.createElement("option"); option.value = String(value); option.textContent = text; option.selected = String(item[field]) === String(value); control.appendChild(option);
+    });
+    control.value = String(item[field] ?? values[0]?.[0] ?? "");
+  } else {
+    control = document.createElement(multiline ? "textarea" : "input");
+    control.value = String(item[field] ?? "");
+    if (multiline) control.rows = 2;
+  }
+  control.setAttribute("data-field", field);
+  if (focusKey) control.setAttribute("data-focus-key", focusKey);
+  const update = () => { item[field] = boolean ? control.value === "true" : control.value.trim(); };
+  control.addEventListener("input", () => { update(); onChange(); });
+  control.addEventListener("change", () => { update(); commit?.(item); onChange(refreshOnCommit, focusKey); });
+  wrapper.appendChild(control); container.appendChild(wrapper);
+  return control;
+}
+
+function appendStructuredChoices(container, item, { field, label, choices }, onChange) {
+  const fieldset = document.createElement("fieldset"); fieldset.className = "definition-choice-field"; fieldset.setAttribute("data-choice-field", field);
+  const legend = document.createElement("legend"); legend.textContent = label; fieldset.appendChild(legend);
+  const selected = new Set(Array.isArray(item[field]) ? item[field] : []);
+  if (!choices.length) {
+    const empty = document.createElement("p"); empty.textContent = "当前没有可选定义。"; fieldset.appendChild(empty);
+  }
+  choices.forEach(([value, text]) => {
+    const labelElement = document.createElement("label");
+    const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.value = value; checkbox.checked = selected.has(value); checkbox.setAttribute("data-choice", value);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) selected.add(value); else selected.delete(value);
+      item[field] = choices.map(([choice]) => choice).filter((choice) => selected.has(choice)); onChange();
+    });
+    const copy = document.createElement("span"); copy.textContent = text;
+    labelElement.appendChild(checkbox); labelElement.appendChild(copy); fieldset.appendChild(labelElement);
+  });
+  container.appendChild(fieldset);
+}
+
+function definitionChoices(draft, section) {
+  const entries = Array.isArray(draft[section]) ? draft[section] : [];
+  const metadata = manifestDefinitionSections.find(([key]) => key === section);
+  return entries.map((item) => [item[metadata[2]], item.name ? `${item.name} · ${item[metadata[2]]}` : item[metadata[2]]]);
+}
+
+function cubeSemanticChoices(draft) {
+  return [draft.cube_semantics?.measures || [], draft.cube_semantics?.dimensions || []]
+    .flat().map((item) => [item.semantic_id, `${item.name} · ${item.cube_member_id}`]);
+}
+
+function appendPropertyDefinitions(container, owner, onChange, { section: ownerSection, definitionIndex }) {
+  const section = document.createElement("section"); section.className = "definition-properties";
+  const heading = document.createElement("h4"); heading.textContent = "属性 / Properties"; section.appendChild(heading);
+  if (!Array.isArray(owner.properties)) owner.properties = [];
+  owner.properties.forEach((property, index) => {
+    const card = document.createElement("div"); card.className = "definition-property-card"; card.setAttribute("data-property-index", index);
+    appendStructuredField(card, property, { field: "property_id", label: "属性 ID / Property ID", refreshOnCommit: true, focusKey: `${ownerSection}:${definitionIndex}:property:${index}:property_id` }, onChange);
+    appendStructuredField(card, property, { field: "name", label: "名称 / Name" }, onChange);
+    appendStructuredField(card, property, { field: "description", label: "说明 / Description", multiline: true }, onChange);
+    appendStructuredField(card, property, { field: "data_type", label: "数据类型 / Data type", choices: propertyDataTypes.map((value) => [value, value]) }, onChange);
+    appendStructuredField(card, property, { field: "required", label: "必填 / Required", boolean: true }, onChange);
+    const remove = document.createElement("button"); remove.type = "button"; remove.className = "definition-remove"; remove.textContent = "移除此属性 / Remove property";
+    remove.addEventListener("click", () => { owner.properties.splice(index, 1); onChange(true); }); card.appendChild(remove); section.appendChild(card);
+  });
+  const add = document.createElement("button"); add.type = "button"; add.className = "definition-add"; add.textContent = "添加属性 / Add property";
+  add.addEventListener("click", () => {
+    const propertyId = firstUnusedDefinitionId(owner.properties, "property_id", "property");
+    owner.properties.push({ property_id: propertyId, name: `属性 ${propertyId.split("_").at(-1)}`, description: "请补充属性定义。", data_type: "string", required: false }); onChange(true);
+  });
+  section.appendChild(add); container.appendChild(section);
+}
+
+function definitionRuntimeBadge(section, item) {
+  const mapping = {
+    object_types: ["object", "object_type_id"], relation_types: ["relation", "relation_type_id"],
+    event_types: ["event", "event_type_id"], action_types: ["action", "action_type_id"],
+  };
+  const target = mapping[section];
+  if (!target) return null;
+  const status = definitionRuntimeStatus(target[0], item[target[1]]);
+  const badge = document.createElement("span"); badge.className = `definition-runtime-badge is-${status}`;
+  badge.textContent = status === "supported" ? "运行支持 / Runtime supported" : status === "definition_only" ? "仅定义 / Definition only" : "运行支持未知 / Runtime unknown";
+  return badge;
+}
+
+function renderDefinitionCard(section, item, index, draft, onChange, onRemove) {
+  const card = document.createElement("article"); card.className = "manifest-definition-card"; card.setAttribute("data-definition-index", index);
+  const header = document.createElement("header");
+  const heading = document.createElement("h4"); heading.textContent = item.name || `定义 ${index + 1}`; header.appendChild(heading);
+  const badge = definitionRuntimeBadge(section, item); if (badge) header.appendChild(badge); card.appendChild(header);
+  const objectChoices = definitionChoices(draft, "object_types");
+  const ruleChoices = definitionChoices(draft, "rules");
+  const capabilityChoices = definitionChoices(draft, "capabilities");
+  const relationChoices = definitionChoices(draft, "relation_types");
+  const eventChoices = definitionChoices(draft, "event_types");
+  const actionChoices = definitionChoices(draft, "action_types");
+  const cubeChoices = cubeSemanticChoices(draft);
+  const keyed = (definition, refreshOnCommit = false) => ({ ...definition, refreshOnCommit, focusKey: `${section}:${index}:${definition.field}` });
+  if (section === "capabilities") {
+    appendStructuredField(card, item, keyed({ field: "capability_id", label: "能力 ID / Capability ID" }, true), onChange);
+    appendStructuredField(card, item, { field: "name", label: "名称 / Name" }, onChange);
+    appendStructuredField(card, item, { field: "description", label: "职责 / Description", multiline: true }, onChange);
+    appendStructuredField(card, item, { field: "outcome", label: "结果 / Outcome", multiline: true }, onChange);
+    appendStructuredChoices(card, item, { field: "object_type_ids", label: "对象类型", choices: objectChoices }, onChange);
+    appendStructuredChoices(card, item, { field: "relation_type_ids", label: "关系类型", choices: relationChoices }, onChange);
+    appendStructuredChoices(card, item, { field: "event_type_ids", label: "事件类型", choices: eventChoices }, onChange);
+    appendStructuredChoices(card, item, { field: "action_type_ids", label: "动作类型", choices: actionChoices }, onChange);
+    appendStructuredChoices(card, item, { field: "cube_semantic_ids", label: "Cube 语义", choices: cubeChoices }, onChange);
+    appendStructuredChoices(card, item, { field: "rule_ids", label: "治理规则", choices: ruleChoices }, onChange);
+    appendStructuredChoices(card, item, { field: "depends_on_capability_ids", label: "依赖能力（不是执行顺序）", choices: capabilityChoices.filter(([id]) => id !== item.capability_id) }, onChange);
+  } else if (section === "object_types") {
+    appendStructuredField(card, item, keyed({ field: "object_type_id", label: "对象类型 ID / Object type ID" }, true), onChange);
+    appendStructuredField(card, item, { field: "name", label: "名称 / Name" }, onChange);
+    appendStructuredField(card, item, { field: "description", label: "说明 / Description", multiline: true }, onChange);
+    appendStructuredField(card, item, { field: "key_property", label: "主键属性 / Key property", choices: (item.properties || []).map((property) => [property.property_id, property.name]) }, onChange);
+    appendPropertyDefinitions(card, item, onChange, { section, definitionIndex: index });
+  } else if (section === "relation_types") {
+    appendStructuredField(card, item, keyed({ field: "relation_type_id", label: "关系类型 ID / Relation ID" }, true), onChange);
+    appendStructuredField(card, item, { field: "name", label: "名称 / Name" }, onChange);
+    appendStructuredField(card, item, { field: "description", label: "说明 / Description", multiline: true }, onChange);
+    appendStructuredField(card, item, { field: "source_object_type_id", label: "来源端点 / Source endpoint", choices: objectChoices }, onChange);
+    appendStructuredField(card, item, { field: "target_object_type_id", label: "目标端点 / Target endpoint", choices: objectChoices }, onChange);
+    appendStructuredField(card, item, { field: "cardinality", label: "基数 / Cardinality", choices: ["one_to_one", "one_to_many", "many_to_one", "many_to_many"].map((value) => [value, value]) }, onChange);
+    appendPropertyDefinitions(card, item, onChange, { section, definitionIndex: index });
+  } else if (section === "event_types") {
+    appendStructuredField(card, item, keyed({ field: "event_type_id", label: "事件类型 ID / Event ID" }, true), onChange);
+    appendStructuredField(card, item, { field: "name", label: "名称 / Name" }, onChange);
+    appendStructuredField(card, item, { field: "description", label: "说明 / Description", multiline: true }, onChange);
+    appendStructuredField(card, item, { field: "subject_object_type_id", label: "主体对象 / Subject object", choices: objectChoices }, onChange);
+    appendPropertyDefinitions(card, item, onChange, { section, definitionIndex: index });
+  } else if (section === "action_types") {
+    appendStructuredField(card, item, keyed({ field: "action_type_id", label: "动作类型 ID / Action ID" }, true), onChange);
+    appendStructuredField(card, item, { field: "name", label: "名称 / Name" }, onChange);
+    appendStructuredField(card, item, { field: "description", label: "说明 / Description", multiline: true }, onChange);
+    appendStructuredField(card, item, { field: "target_object_type_id", label: "目标对象 / Target object", choices: objectChoices }, onChange);
+    appendStructuredField(card, item, { field: "required_scope", label: "所需权限 / Required scope" }, onChange);
+    appendStructuredField(card, item, { field: "confirmation_required", label: "需要确认 / Confirmation required", boolean: true }, onChange);
+    appendStructuredChoices(card, item, { field: "rule_ids", label: "治理规则", choices: ruleChoices }, onChange);
+  } else if (section === "bindings") {
+    appendStructuredField(card, item, { field: "binding_id", label: "绑定 ID / Binding ID" }, onChange);
+    appendStructuredField(card, item, keyed({
+      field: "object_type_id", label: "对象类型 / Object type", choices: objectChoices,
+      commit: (binding) => {
+        const available = draft.object_types?.find((objectType) => objectType.object_type_id === binding.object_type_id)?.properties || [];
+        if (!available.some((property) => property.property_id === binding.property_id)) binding.property_id = available[0]?.property_id || "";
+      },
+    }, true), onChange);
+    const properties = draft.object_types?.find((objectType) => objectType.object_type_id === item.object_type_id)?.properties || [];
+    appendStructuredField(card, item, { field: "property_id", label: "对象属性 / Object property", choices: properties.map((property) => [property.property_id, property.name]) }, onChange);
+    appendStructuredField(card, item, { field: "cube_semantic_id", label: "Cube 语义 / Cube semantic", choices: cubeChoices }, onChange);
+  } else if (section === "rules") {
+    appendStructuredField(card, item, keyed({ field: "rule_id", label: "规则 ID / Rule ID" }, true), onChange);
+    appendStructuredField(card, item, { field: "name", label: "名称 / Name" }, onChange);
+    appendStructuredField(card, item, { field: "description", label: "说明 / Description", multiline: true }, onChange);
+    appendStructuredField(card, item, { field: "claim_type", label: "声明类型 / Claim type", choices: ["fact", "association", "hypothesis", "recommendation", "action"].map((value) => [value, value]) }, onChange);
+  }
+  const remove = document.createElement("button"); remove.type = "button"; remove.className = "definition-remove"; remove.textContent = "移除此定义 / Remove definition"; remove.addEventListener("click", onRemove); card.appendChild(remove);
+  return card;
+}
+
+function firstUnusedDefinitionId(entries, idField, prefix) {
+  const existing = new Set((entries || []).map((item) => item?.[idField]));
+  let suffix = 1;
+  while (existing.has(`${prefix}_${suffix}`)) suffix += 1;
+  return `${prefix}_${suffix}`;
+}
+
+function defaultManifestDefinition(section, draft) {
+  const objectId = draft.object_types?.[0]?.object_type_id || "object_type";
+  const propertyId = draft.object_types?.[0]?.properties?.[0]?.property_id || "property_id";
+  const ruleId = draft.rules?.[0]?.rule_id;
+  const cubeId = cubeSemanticChoices(draft)[0]?.[0] || "cube_semantic";
+  const metadata = manifestDefinitionSections.find(([key]) => key === section);
+  const prefix = { capabilities: "capability", object_types: "object_type", relation_types: "relation_type", event_types: "event_type", action_types: "action_type", bindings: "binding", rules: "rule" }[section];
+  const generatedId = firstUnusedDefinitionId(draft[section], metadata[2], prefix);
+  const suffix = generatedId.split("_").at(-1);
+  if (section === "capabilities") return { capability_id: generatedId, name: `新能力 ${suffix}`, description: "请补充能力职责。", outcome: "请补充可验收结果。", object_type_ids: [], relation_type_ids: [], event_type_ids: [], action_type_ids: [], cube_semantic_ids: [], rule_ids: ruleId ? [ruleId] : [], depends_on_capability_ids: [] };
+  if (section === "object_types") return { object_type_id: generatedId, name: `新对象类型 ${suffix}`, description: "请补充对象定义。", key_property: "object_id", properties: [{ property_id: "object_id", name: "对象标识", description: "稳定对象标识。", data_type: "string", required: true }] };
+  if (section === "relation_types") return { relation_type_id: generatedId, name: `新关系 ${suffix}`, description: "请补充关系定义。", source_object_type_id: objectId, target_object_type_id: objectId, cardinality: "many_to_many", properties: [] };
+  if (section === "event_types") return { event_type_id: generatedId, name: `新事件 ${suffix}`, description: "请补充事件定义。", subject_object_type_id: objectId, properties: [{ property_id: "occurred_at", name: "发生时间", description: "带时区的事件发生时间。", data_type: "datetime", required: true }] };
+  if (section === "action_types") return { action_type_id: generatedId, name: `新动作 ${suffix}`, description: "请补充动作定义；定义不会安装执行器。", target_object_type_id: objectId, required_scope: "action:confirm", confirmation_required: true, rule_ids: ruleId ? [ruleId] : [] };
+  if (section === "bindings") return { binding_id: generatedId, object_type_id: objectId, property_id: propertyId, cube_semantic_id: cubeId };
+  return { rule_id: generatedId, name: `新规则 ${suffix}`, description: "请补充治理边界。", claim_type: "fact" };
+}
+
+function uniqueDefinitionErrors(entries, idField, label) {
+  const errors = [];
+  const seen = new Set();
+  entries.forEach((entry) => {
+    const id = String(entry?.[idField] || "").trim();
+    if (!manifestIdPattern.test(id)) errors.push(`${label} ID ${id || "（空）"} 格式无效。`);
+    else if (seen.has(id)) errors.push(`${label} ID ${id} 重复。`);
+    seen.add(id);
+  });
+  return errors;
+}
+
+function validateStructuredManifest(document) {
+  const errors = [];
+  const requireText = (value, message) => { if (!String(value || "").trim()) errors.push(message); };
+  manifestDefinitionSections.forEach(([section, label, idField]) => errors.push(...uniqueDefinitionErrors(document[section] || [], idField, label.split(" /")[0])));
+  const objectIds = new Set((document.object_types || []).map((item) => item.object_type_id));
+  const relationIds = new Set((document.relation_types || []).map((item) => item.relation_type_id));
+  const eventIds = new Set((document.event_types || []).map((item) => item.event_type_id));
+  const actionIds = new Set((document.action_types || []).map((item) => item.action_type_id));
+  const ruleIds = new Set((document.rules || []).map((item) => item.rule_id));
+  const capabilityIds = new Set((document.capabilities || []).map((item) => item.capability_id));
+  const cubeIds = new Set(cubeSemanticChoices(document).map(([id]) => id));
+  const propertiesByObject = new Map();
+  (document.object_types || []).forEach((objectType) => {
+    requireText(objectType.name, `对象 ${objectType.object_type_id} 的名称不能为空。`);
+    requireText(objectType.description, `对象 ${objectType.object_type_id} 的说明不能为空。`);
+    const properties = objectType.properties || [];
+    errors.push(...uniqueDefinitionErrors(properties, "property_id", `对象 ${objectType.object_type_id} 的属性`));
+    const ids = new Set(properties.map((property) => property.property_id)); propertiesByObject.set(objectType.object_type_id, ids);
+    properties.forEach((property) => {
+      requireText(property.name, `对象 ${objectType.object_type_id} 的属性 ${property.property_id} 名称不能为空。`);
+      requireText(property.description, `对象 ${objectType.object_type_id} 的属性 ${property.property_id} 说明不能为空。`);
+    });
+    if (!ids.has(objectType.key_property)) errors.push(`对象 ${objectType.object_type_id} 的主键属性 ${objectType.key_property} 不存在。`);
+  });
+  (document.relation_types || []).forEach((relation) => {
+    requireText(relation.name, `关系 ${relation.relation_type_id} 的名称不能为空。`);
+    requireText(relation.description, `关系 ${relation.relation_type_id} 的说明不能为空。`);
+    errors.push(...uniqueDefinitionErrors(relation.properties || [], "property_id", `关系 ${relation.relation_type_id} 的属性`));
+    if (!objectIds.has(relation.source_object_type_id)) errors.push(`关系 ${relation.relation_type_id} 的来源对象类型 ${relation.source_object_type_id} 不存在。`);
+    if (!objectIds.has(relation.target_object_type_id)) errors.push(`关系 ${relation.relation_type_id} 的目标对象类型 ${relation.target_object_type_id} 不存在。`);
+  });
+  (document.event_types || []).forEach((event) => {
+    requireText(event.name, `事件 ${event.event_type_id} 的名称不能为空。`);
+    requireText(event.description, `事件 ${event.event_type_id} 的说明不能为空。`);
+    errors.push(...uniqueDefinitionErrors(event.properties || [], "property_id", `事件 ${event.event_type_id} 的属性`));
+    if (!objectIds.has(event.subject_object_type_id)) errors.push(`事件 ${event.event_type_id} 的主体对象类型 ${event.subject_object_type_id} 不存在。`);
+  });
+  (document.action_types || []).forEach((action) => {
+    requireText(action.name, `动作 ${action.action_type_id} 的名称不能为空。`);
+    requireText(action.description, `动作 ${action.action_type_id} 的说明不能为空。`);
+    requireText(action.required_scope, `动作 ${action.action_type_id} 的所需权限不能为空。`);
+    if (!objectIds.has(action.target_object_type_id)) errors.push(`动作 ${action.action_type_id} 的目标对象类型 ${action.target_object_type_id} 不存在。`);
+    (action.rule_ids || []).forEach((id) => { if (!ruleIds.has(id)) errors.push(`动作 ${action.action_type_id} 引用了不存在的规则 ${id}。`); });
+  });
+  (document.bindings || []).forEach((binding) => {
+    if (!objectIds.has(binding.object_type_id)) errors.push(`绑定 ${binding.binding_id} 的对象类型 ${binding.object_type_id} 不存在。`);
+    else if (!propertiesByObject.get(binding.object_type_id)?.has(binding.property_id)) errors.push(`绑定 ${binding.binding_id} 的对象属性 ${binding.property_id} 不存在。`);
+    if (!cubeIds.has(binding.cube_semantic_id)) errors.push(`绑定 ${binding.binding_id} 的 Cube 语义 ${binding.cube_semantic_id} 不存在。`);
+  });
+  (document.capabilities || []).forEach((capability) => {
+    requireText(capability.name, `能力 ${capability.capability_id} 的名称不能为空。`);
+    requireText(capability.description || capability.what_it_does, `能力 ${capability.capability_id} 的说明不能为空。`);
+    requireText(capability.outcome || capability.outcomes?.[0], `能力 ${capability.capability_id} 的结果不能为空。`);
+    const references = [["对象类型", capability.object_type_ids, objectIds], ["关系类型", capability.relation_type_ids, relationIds], ["事件类型", capability.event_type_ids, eventIds], ["动作类型", capability.action_type_ids, actionIds], ["Cube 语义", capability.cube_semantic_ids, cubeIds], ["规则", capability.rule_ids, ruleIds], ["能力", capability.depends_on_capability_ids, capabilityIds]];
+    references.forEach(([label, ids, known]) => (ids || []).forEach((id) => { if (!known.has(id)) errors.push(`能力 ${capability.capability_id} 引用了不存在的${label} ${id}。`); }));
+    if ((capability.depends_on_capability_ids || []).includes(capability.capability_id)) errors.push(`能力 ${capability.capability_id} 不能依赖自身。`);
+  });
+  (document.rules || []).forEach((rule) => {
+    requireText(rule.name, `规则 ${rule.rule_id} 的名称不能为空。`);
+    requireText(rule.description, `规则 ${rule.rule_id} 的说明不能为空。`);
+  });
+  return errors;
+}
+
+function changedDefinitionCount(before, after, idField) {
+  const beforeById = new Map((before || []).map((item) => [item[idField], canonicalManifestValue(item)]));
+  const afterById = new Map((after || []).map((item) => [item[idField], canonicalManifestValue(item)]));
+  const ids = new Set([...beforeById.keys(), ...afterById.keys()]);
+  return [...ids].filter((id) => JSON.stringify(beforeById.get(id)) !== JSON.stringify(afterById.get(id))).length;
+}
+
+function manifestDefinitionDiff(before, after) {
+  return manifestDefinitionSections.map(([section, label, idField]) => ({ section, label: label.split(" /")[0], count: changedDefinitionCount(before[section], after[section], idField) })).filter((item) => item.count);
+}
+
+function renderManifestDiff(before, after) {
+  const root = document.createElement("section"); root.className = "manifest-definition-diff"; root.setAttribute("data-manifest-diff", "");
+  const heading = document.createElement("h3"); heading.textContent = "变更预览 / Diff"; root.appendChild(heading);
+  const changes = manifestDefinitionDiff(before, after);
+  if (!changes.length) { const empty = document.createElement("p"); empty.textContent = "尚未修改定义。"; root.appendChild(empty); return root; }
+  const list = document.createElement("ul"); changes.forEach((change) => { const item = document.createElement("li"); item.textContent = `${change.label}：${change.count} 项变更`; list.appendChild(item); }); root.appendChild(list);
+  return root;
+}
+
+function renderManifestPreview(manifestDocument) {
+  const details = document.createElement("details"); details.className = "manifest-document-preview"; details.setAttribute("data-manifest-preview", "");
+  const summary = document.createElement("summary"); summary.textContent = "查看完整文档预览 / Full document preview"; details.appendChild(summary);
+  const raw = document.createElement("pre"); raw.textContent = JSON.stringify(manifestDocument, null, 2); details.appendChild(raw); return details;
+}
+
+async function buildStructuredManifestDraft(document) {
+  if (!ontologyManifest) throw new Error("请先加载当前已发布 manifest。");
+  const errors = validateStructuredManifest(document);
+  if (errors.length) throw new Error(errors.join("\n"));
+  const draft = JSON.parse(JSON.stringify(document));
+  draft.version = nextManifestVersion(ontologyManifest.version); draft.status = "draft";
+  draft.content_hash = await sha256ManifestDocument(draft);
+  return draft;
+}
+
+function renderManifestDefinitionEditor() {
+  const form = document.createElement("form"); form.className = "manifest-definition-editor"; form.setAttribute("data-manifest-definition-editor", "");
+  const state = { draft: JSON.parse(JSON.stringify(ontologyManifest)), reason: "", openSections: new Set(["capabilities", "object_types"]) };
+  const heading = document.createElement("h3"); heading.textContent = "结构化 Semantic Manifest 编辑器"; form.appendChild(heading);
+  const boundary = document.createElement("p"); boundary.className = "definition-boundary"; boundary.textContent = "只修改定义：不会创建实例或安装可执行动作，也不会制造事件数据。发布后是否可运行，以 context.runtime_support 为准。"; form.appendChild(boundary);
+  const identity = document.createElement("div"); identity.className = "definition-identity";
+  appendCapabilityEditField(identity, { field: "base_version", label: "基础版本 / Base version", value: ontologyManifest.version, readOnly: true });
+  appendCapabilityEditField(identity, { field: "base_hash", label: "基础哈希 / Base hash", value: ontologyManifest.content_hash, readOnly: true });
+  form.appendChild(identity);
+  const sectionsHost = document.createElement("div"); sectionsHost.className = "manifest-definition-sections"; form.appendChild(sectionsHost);
+  const previewHost = document.createElement("div"); previewHost.className = "manifest-preview-host"; form.appendChild(previewHost);
+  const refreshPreview = () => previewHost.replaceChildren(renderManifestDiff(ontologyManifest, state.draft), renderManifestPreview(state.draft));
+  const renderSections = (focusKey = "") => {
+    sectionsHost.querySelectorAll("[data-section]").forEach((section) => {
+      if (section.open) state.openSections.add(section.dataset.section); else state.openSections.delete(section.dataset.section);
+    });
+    sectionsHost.replaceChildren();
+    manifestDefinitionSections.forEach(([section, label]) => {
+      const group = document.createElement("details"); group.className = "manifest-definition-section"; group.setAttribute("data-section", section); group.open = state.openSections.has(section);
+      group.addEventListener("toggle", () => { if (group.open) state.openSections.add(section); else state.openSections.delete(section); });
+      const summary = document.createElement("summary"); summary.textContent = `${label} · ${(state.draft[section] || []).length}`; group.appendChild(summary);
+      const entries = document.createElement("div"); entries.className = "manifest-definition-entries";
+      (state.draft[section] || []).forEach((item, index) => {
+        const onChange = (rerender = false, nextFocusKey = "") => { refreshPreview(); if (rerender) renderSections(nextFocusKey); };
+        entries.appendChild(renderDefinitionCard(section, item, index, state.draft, onChange, () => { state.draft[section].splice(index, 1); renderSections(); refreshPreview(); }));
+      });
+      const add = document.createElement("button"); add.type = "button"; add.className = "definition-add"; add.setAttribute("data-add-definition", section); add.textContent = "添加定义 / Add definition";
+      add.addEventListener("click", () => { state.draft[section].push(defaultManifestDefinition(section, state.draft)); renderSections(); refreshPreview(); }); entries.appendChild(add);
+      group.appendChild(entries); sectionsHost.appendChild(group);
+    });
+    if (focusKey) sectionsHost.querySelector(`[data-focus-key='${focusKey}']`)?.focus();
+  };
+  renderSections(); refreshPreview();
+  const reason = appendCapabilityEditField(form, { field: "reason", label: "修改原因 / Reason", value: "", multiline: true });
+  reason.addEventListener("input", () => { state.reason = reason.value.trim(); });
+  const validation = document.createElement("div"); validation.className = "manifest-validation"; validation.setAttribute("data-manifest-validation", ""); form.appendChild(validation);
+  const status = document.createElement("p"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite"); form.appendChild(status);
+  const save = document.createElement("button"); save.type = "submit"; save.textContent = "保存完整草稿 / Save full draft"; form.appendChild(save);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault(); state.reason = reason.value.trim();
+    const errors = validateStructuredManifest(state.draft);
+    validation.replaceChildren();
+    if (!state.reason) errors.push("请填写修改原因。");
+    if (errors.length) {
+      const list = document.createElement("ul"); errors.forEach((message) => { const item = document.createElement("li"); item.textContent = message; list.appendChild(item); }); validation.appendChild(list);
+      capabilityFormStatus(form, "草稿未保存：请修正结构化校验错误。"); return;
+    }
+    save.disabled = true; capabilityFormStatus(form, "正在生成带哈希的完整草稿…");
+    try {
+      const document = await buildStructuredManifestDraft(state.draft);
+      const change = await requestManifestChange("", { method: "POST", body: { base_version: ontologyManifest.version, reason: state.reason, document } });
+      capabilityFormStatus(form, `草稿 ${change.change_id} 已保存。`); renderManifestDraftControls(form, change);
+    } catch (error) { capabilityFormStatus(form, error.message); save.disabled = false; }
+  });
+  return form;
+}
+
+function capabilityFormStatus(form, message) {
+  const status = form.querySelector("[role='status']");
+  if (status) status.textContent = message;
+}
+
+async function requestManifestChange(path, { method = "GET", body } = {}) {
+  const options = {
+    credentials: "same-origin",
+    headers: jsonRequestHeaders(),
+    ...(method !== "GET" ? { method } : {}),
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  };
+  const response = await fetch(`/ontology/manifest/change-requests${path}`, {
+    ...options,
+  });
+  if (!response.ok) throw Object.assign(new Error(`Manifest 变更请求失败（${response.status}）`), { status: response.status });
+  return response.json();
+}
+
+function renderManifestDraftControls(form, change) {
+  form.querySelector(".manifest-change-controls")?.remove();
+  const controls = document.createElement("div"); controls.className = "capability-edit-controls manifest-change-controls";
+  const detail = document.createElement("p"); detail.textContent = `变更 ${change.change_id} · 状态 ${change.status} · 请求版本 ${change.version}`; controls.appendChild(detail);
+  if (change.status === "draft") {
+    const submit = document.createElement("button"); submit.type = "button"; submit.textContent = "提交审核";
+    submit.addEventListener("click", async () => {
+      submit.disabled = true;
+      try {
+        const updated = await requestManifestChange(`/${encodeURIComponent(change.change_id)}/submit`, { method: "POST", body: { expected_version: change.version } });
+        capabilityFormStatus(form, `变更 ${updated.change_id} 已提交审核。`);
+        renderManifestDraftControls(form, { ...change, ...updated });
+      } catch (error) {
+        capabilityFormStatus(form, error.message); submit.disabled = false;
+      }
+    });
+    controls.appendChild(submit);
+  }
+  form.appendChild(controls);
+}
+
+function renderCapabilityEditForm(capability, index) {
+  const form = document.createElement("form"); form.className = "capability-edit-form";
+  form.setAttribute("data-capability-form", "");
+  form.dataset.capabilityId = manifestCapabilityId(capability, index);
+  form.dataset.baseVersion = String(ontologyManifest?.version ?? "");
+  const heading = document.createElement("h3"); heading.textContent = `修改能力 ${manifestCapabilityName(capability, index)}`; form.appendChild(heading);
+  appendCapabilityEditField(form, { field: "base_version", label: "基础版本 / Base version", value: form.dataset.baseVersion, readOnly: true });
+  appendCapabilityEditField(form, { field: "description", label: "它做什么 / What it does", value: capability.description || capability.what_it_does || "", multiline: true });
+  appendCapabilityEditField(form, { field: "outcome", label: "结果 / Outcome", value: capability.outcome || "", multiline: true });
+  appendCapabilityEditField(form, { field: "reason", label: "修改原因 / Reason", value: "", multiline: true });
+  const status = document.createElement("p"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite"); form.appendChild(status);
+  const save = document.createElement("button"); save.type = "submit"; save.textContent = "保存草稿 / Save draft"; form.appendChild(save);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const description = form.querySelector("[data-field='description']").value.trim();
+    const outcome = form.querySelector("[data-field='outcome']").value.trim();
+    const reason = form.querySelector("[data-field='reason']").value.trim();
+    if (!description || !outcome || !reason) { capabilityFormStatus(form, "请填写能力说明、结果和修改原因。"); return; }
+    save.disabled = true; capabilityFormStatus(form, "正在生成带哈希的完整草稿…");
+    try {
+      const proposedDocument = await buildCapabilityManifestDraft({ capabilityId: form.dataset.capabilityId, description, outcome });
+      const change = await requestManifestChange("", {
+        method: "POST",
+        body: { base_version: Number(form.dataset.baseVersion), reason, document: proposedDocument },
+      });
+      capabilityFormStatus(form, `草稿 ${change.change_id} 已保存。`);
+      renderManifestDraftControls(form, change);
+    } catch (error) {
+      capabilityFormStatus(form, error.message); save.disabled = false;
+    }
+  });
+  return form;
+}
+
+function renderManifestChangeReview(change) {
+  if (!manifestChangeReview) return null;
+  const root = document.createElement("section"); root.className = "manifest-change-card";
+  const heading = document.createElement("h3"); heading.textContent = `Manifest 变更 ${change.change_id}`; root.appendChild(heading);
+  const detail = document.createElement("p"); detail.textContent = `状态 ${change.status} · 请求版本 ${change.version} · 基础 manifest 版本 ${change.base_version}`; root.appendChild(detail);
+  if (change.reason) { const reason = document.createElement("p"); reason.textContent = `修改原因 ${change.reason}`; root.appendChild(reason); }
+  if (change.document && ontologyManifest) {
+    root.appendChild(renderManifestDiff(ontologyManifest, change.document));
+    root.appendChild(renderManifestPreview(change.document));
+  }
+  const status = document.createElement("p"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite"); root.appendChild(status);
+  const controls = document.createElement("div"); controls.className = "capability-edit-controls";
+  const run = (command, body) => async () => {
+    try {
+      const updated = await requestManifestChange(`/${encodeURIComponent(change.change_id)}/${command}`, { method: "POST", body: body() });
+      manifestChangeReview.replaceChildren(renderManifestChangeReview({ ...change, ...updated }));
+    } catch (error) { status.textContent = error.message; }
+  };
+  if (change.status === "draft") {
+    const submit = document.createElement("button"); submit.type = "button"; submit.textContent = "提交审核";
+    submit.addEventListener("click", run("submit", () => ({ expected_version: change.version }))); controls.appendChild(submit);
+  }
+  if (change.status === "pending_review") {
+    const reviewReason = document.createElement("input"); reviewReason.type = "text"; reviewReason.placeholder = "拒绝原因（拒绝时必填）"; reviewReason.setAttribute("data-field", "review_reason"); controls.appendChild(reviewReason);
+    const approve = document.createElement("button"); approve.type = "button"; approve.textContent = "批准";
+    approve.addEventListener("click", run("approve", () => ({ expected_request_version: change.version, expected_manifest_version: change.base_version }))); controls.appendChild(approve);
+    const reject = document.createElement("button"); reject.type = "button"; reject.textContent = "拒绝";
+    reject.addEventListener("click", run("reject", () => ({ expected_version: change.version, reason: reviewReason.value.trim() }))); controls.appendChild(reject);
+  }
+  if (controls.childElementCount) root.appendChild(controls);
+  manifestChangeReview.replaceChildren(root);
+  return root;
+}
+
+async function loadManifestChange(changeId = manifestReviewChangeId?.value.trim()) {
+  const id = String(changeId || "").trim();
+  if (!id) { manifestChangeReview.textContent = "请输入 manifest 变更 ID。"; return null; }
+  loadManifestChangeButton.disabled = true;
+  try {
+    const change = await requestManifestChange(`/${encodeURIComponent(id)}`);
+    return renderManifestChangeReview(change);
+  } catch (error) {
+    manifestChangeReview.textContent = error.message; return null;
+  } finally { loadManifestChangeButton.disabled = false; }
+}
+
+function renderCapabilityWorkspace() {
+  if (!ontologyManifest || !capabilityList) return null;
+  const projection = projectManifestCapabilities(ontologyManifest, { query: capabilitySearch?.value });
+  const selected = capabilityById(ontologyCapabilityId) || projection.items[0] || null;
+  ontologyCapabilityId = selected?.id || null;
+  manifestIdentity.textContent = `已发布 / Published · ${ontologyManifest.name || ontologyManifest.manifest_id || "Semantic Manifest"} · v${ontologyManifest.version ?? "—"} · ${ontologyManifest.content_hash || "hash unavailable"}`;
+  capabilityList.replaceChildren();
+  projection.items.forEach((item) => {
+    const option = document.createElement("button"); option.type = "button"; option.className = "capability-option"; option.setAttribute("role", "option"); option.setAttribute("data-capability-id", item.id);
+    option.setAttribute("aria-selected", String(item.id === ontologyCapabilityId));
+    const label = document.createElement("strong"); label.textContent = manifestCapabilityName(item.capability, item.index);
+    const description = document.createElement("span"); description.textContent = capabilityDescription(item.capability);
+    option.appendChild(label); option.appendChild(description);
+    option.addEventListener("click", () => { ontologyCapabilityId = item.id; renderCapabilityWorkspace(); });
+    capabilityList.appendChild(option);
+  });
+  capabilityListStatus.textContent = projection.total === projection.items.length ? `${projection.total} 项已发布能力` : `显示 ${projection.items.length} / ${projection.total} 项能力；请继续搜索`;
+  capabilitySemantics.replaceChildren(); capabilityExecutionGraph.replaceChildren(); capabilityOutcomeGraph.replaceChildren();
+  if (selected) {
+    capabilitySemantics.appendChild(renderCapabilitySemantics(selected.capability, selected.index));
+    capabilityExecutionGraph.appendChild(renderCapabilityGraph(selected.capability, "execution"));
+    capabilityOutcomeGraph.appendChild(renderCapabilityGraph(selected.capability, "outcome"));
+  } else {
+    const empty = document.createElement("p"); empty.textContent = "没有符合条件的已发布能力。"; capabilitySemantics.appendChild(empty);
+  }
+  return projection;
+}
+
+async function loadOntologyManifest() {
+  if (!capabilityWorkbench) return null;
+  try {
+    const requestOptions = { headers: jsonRequestHeaders(), credentials: "same-origin" };
+    const manifestRequest = fetch("/ontology/manifest", requestOptions);
+    const contextRequest = fetch("/ontology/context", requestOptions).catch(() => null);
+    const response = await manifestRequest;
+    if (!response.ok) throw new Error(`加载 Semantic Manifest 失败（${response.status}）`);
+    const manifest = await response.json();
+    if (!Array.isArray(manifest?.capabilities)) throw new Error("已发布 Semantic Manifest 缺少 capabilities。");
+    ontologyManifest = manifest;
+    try {
+      const contextResponse = await contextRequest;
+      const context = contextResponse?.ok ? await contextResponse.json() : null;
+      ontologyRuntimeSupport = context?.runtime_support || null;
+    } catch (_error) { ontologyRuntimeSupport = null; }
+    ontologyManifestLoaded = true;
+    const projection = renderCapabilityWorkspace();
+    showRequestStatus(`能力已同步：${projection.total} 项已发布能力 · v${manifest.version ?? "—"}。`);
+    return manifest;
+  } catch (error) {
+    manifestIdentity.textContent = error.message;
+    capabilityListStatus.textContent = "无法加载已发布能力。";
+    return null;
+  }
+}
+
+function showOntologyWorkspaceMode(mode) {
+  const capability = mode !== "business";
+  ontologyWorkspaceMode = capability ? "capability" : "business";
+  capabilityWorkbench.hidden = !capability; businessTopologyPanel.hidden = capability;
+  ontologyWorkspaceModeCapability.classList.toggle("active", capability); ontologyWorkspaceModeCapability.setAttribute("aria-selected", String(capability));
+  ontologyWorkspaceModeBusiness.classList.toggle("active", !capability); ontologyWorkspaceModeBusiness.setAttribute("aria-selected", String(!capability));
+  if (capability && !ontologyManifestLoaded) loadOntologyManifest();
+  if (!capability && !ontologyTopologyLoaded) loadOntologyTopology();
+}
+
 function buildOntologyTopology(catalog) {
   const sources = Object.fromEntries(ontologyKinds.map((kind) => [kind, catalog[kind] || []]));
   const nodes = [];
@@ -1100,13 +1960,23 @@ function showWorkspace(name) {
   conversationView.hidden = semantic; semanticWorkspace.hidden = !semantic;
   conversationNav.classList.toggle("active", !semantic); conversationNav.setAttribute("aria-selected", String(!semantic));
   semanticNav.classList.toggle("active", semantic); semanticNav.setAttribute("aria-selected", String(semantic));
-  if (semantic && !ontologyTopologyLoaded) loadOntologyTopology();
+  if (semantic) {
+    showOntologyWorkspaceMode(ontologyWorkspaceMode);
+    if (ontologyWorkspaceMode === "capability" && !ontologyTopologyLoaded) loadOntologyTopology();
+    if (ontologyWorkspaceMode === "business" && !ontologyManifestLoaded) loadOntologyManifest();
+  }
 }
 
 conversationNav.addEventListener("click", () => showWorkspace("conversation"));
 semanticNav.addEventListener("click", () => showWorkspace("semantic"));
 loadOntologyChangeButton.addEventListener("click", () => loadOntologyChange());
-refreshOntologyTopologyButton?.addEventListener("click", () => loadOntologyTopology());
+refreshOntologyTopologyButton?.addEventListener("click", async () => {
+  await Promise.all([loadOntologyManifest(), loadOntologyTopology()]);
+});
+ontologyWorkspaceModeCapability?.addEventListener("click", () => showOntologyWorkspaceMode("capability"));
+ontologyWorkspaceModeBusiness?.addEventListener("click", () => showOntologyWorkspaceMode("business"));
+capabilitySearch?.addEventListener("input", () => { ontologyCapabilityId = null; renderCapabilityWorkspace(); });
+loadManifestChangeButton?.addEventListener("click", () => loadManifestChange());
 ontologyViewSelect?.addEventListener("change", () => { ontologyViewId = ontologyViewSelect.value; ontologyFocusKey = null; renderOntologyWorkspace(); });
 ontologySearch?.addEventListener("input", () => { ontologyFocusKey = null; renderOntologyWorkspace(); });
 ontologyClearFocus?.addEventListener("click", () => { ontologyFocusKey = null; ontologySearch.value = ""; renderOntologyWorkspace(); ontologySearch.focus(); });

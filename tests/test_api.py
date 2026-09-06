@@ -23,6 +23,7 @@ from app.api import (
 from app.cube.client import CubeClientError
 from app.auth import Principal
 from app.config import Settings
+from app.ontology.manifest import load_bundled_semantic_manifest
 
 
 def parse_sse(payload: str) -> list[tuple[str, dict]]:
@@ -136,6 +137,13 @@ class RecordingOntologyLifecycle:
     async def close(self):
         self.close_calls += 1
 
+    async def get_published_manifest(self):
+        return load_bundled_semantic_manifest()
+
+    @property
+    def gateway(self):
+        return self
+
 
 def ontology_services(*, error=None):
     return OntologyActionServices(
@@ -162,15 +170,103 @@ class LifespanChatModel:
         self.close_calls += 1
 
 
+def current_cube_meta():
+    return {
+        "version": "cube-v1",
+        "cubes": [
+            {
+                "name": "sales",
+                "type": "view",
+                "meta": {
+                    "ai_context": {
+                        "default_measure": "sales.net_revenue",
+                        "default_time_dimension": "sales.order_date",
+                        "required_time_range": True,
+                        "allowed_granularities": ["day", "week", "month", "quarter", "year"],
+                        "preferred_dimensions": [
+                            "sales.region",
+                            "sales.channel",
+                            "sales.product_category",
+                        ],
+                        "forbidden_dimensions": ["sales.product_name"],
+                        "supported_intents": [
+                            "metric_lookup",
+                            "trend",
+                            "breakdown",
+                            "period_comparison",
+                            "root_cause",
+                        ],
+                    }
+                },
+                "measures": [
+                    {
+                        "name": "sales.net_revenue",
+                        "type": "number",
+                        "meta": {
+                            "ai_context": {
+                                "constraints": {
+                                    "aggregation": "sum",
+                                    "currency": "CNY",
+                                    "required_filter": "order_status = completed",
+                                    "timezone": "Asia/Shanghai",
+                                }
+                            }
+                        },
+                    },
+                    {
+                        "name": "sales.order_count",
+                        "type": "number",
+                        "meta": {
+                            "ai_context": {
+                                "constraints": {
+                                    "aggregation": "count_distinct",
+                                    "required_filter": "order_status = completed",
+                                }
+                            }
+                        },
+                    },
+                    {
+                        "name": "sales.average_order_value",
+                        "type": "number",
+                        "meta": {"ai_context": {}},
+                    },
+                ],
+                "dimensions": [
+                    {"name": "sales.order_date", "type": "time"},
+                    {"name": "sales.region", "type": "string"},
+                    {"name": "sales.channel", "type": "string"},
+                    {"name": "sales.product_category", "type": "string"},
+                    {"name": "sales.product_name", "type": "string"},
+                ],
+            }
+        ],
+    }
+
+
+class LifespanCubeClient:
+    def __init__(self):
+        self.tokens = []
+
+    @contextmanager
+    def token_context(self, token):
+        self.tokens.append(token)
+        yield
+
+    async def get_meta(self):
+        return current_cube_meta()
+
+
 def patch_lifespan_dependencies(monkeypatch, services):
     settings = SimpleNamespace(
         cube_timeout_seconds=1,
         conversation_history_character_budget=10,
+        cube_api_secret="lifespan-cube-secret-32-bytes-long",
+        cube_token_ttl_seconds=300,
     )
     chat_model = LifespanChatModel()
     monkeypatch.setattr("app.api.get_settings", lambda: settings)
     monkeypatch.setattr("app.api.httpx.AsyncClient", lambda **kwargs: LifespanHttpClient())
-    monkeypatch.setattr("app.api.CubeClient", lambda *args, **kwargs: object())
+    monkeypatch.setattr("app.api.CubeClient", lambda *args, **kwargs: LifespanCubeClient())
     monkeypatch.setattr("app.api.build_chat_model", lambda settings: chat_model)
     monkeypatch.setattr(
         "app.api.SkillRegistry.from_directory",
@@ -203,6 +299,34 @@ async def test_lifespan_probes_local_ontology_and_closes_it_on_shutdown(monkeypa
         assert app.state.ontology_change_service is services.change_service
         assert services.lifecycle.probe_calls == 1
         assert services.lifecycle.close_calls == 0
+
+    assert services.lifecycle.close_calls == 1
+    assert chat_model.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_lifespan_fails_closed_when_published_manifest_drifted_from_cube(monkeypatch):
+    services = ontology_services()
+    chat_model = patch_lifespan_dependencies(monkeypatch, services)
+
+    async def drifted_catalog_provider():
+        payload = current_cube_meta()
+        payload["cubes"][0]["measures"] = [
+            item
+            for item in payload["cubes"][0]["measures"]
+            if item["name"] != "sales.net_revenue"
+        ]
+        return api_module.SemanticCatalog.from_meta(payload)
+
+    monkeypatch.setattr(
+        api_module,
+        "_build_cube_catalog_provider",
+        lambda settings, cube_client: drifted_catalog_provider,
+    )
+
+    with pytest.raises(ValueError, match="unknown Cube measure: sales.net_revenue"):
+        async with lifespan(app):
+            pass
 
     assert services.lifecycle.close_calls == 1
     assert chat_model.close_calls == 1
@@ -254,6 +378,26 @@ async def test_cube_member_validator_uses_fresh_metadata_under_stable_system_ide
         for token in client.tokens
     ]
     assert {claim["sub"] for claim in claims} == {"system:ontology-governance"}
+    assert {claim["tenant"] for claim in claims} == {"system"}
+
+
+@pytest.mark.asyncio
+async def test_cube_catalog_provider_uses_fresh_metadata_under_stable_system_identity():
+    settings = SimpleNamespace(
+        cube_api_secret="cube-catalog-provider-secret-32-bytes-long",
+        cube_token_ttl_seconds=300,
+    )
+    client = LifespanCubeClient()
+
+    catalog = await api_module._build_cube_catalog_provider(settings, client)()
+
+    assert catalog.model_version == "cube-v1"
+    assert catalog.member("sales", "sales.order_date").member_type == "time"
+    claims = [
+        jwt.decode(token, settings.cube_api_secret, algorithms=["HS256"])
+        for token in client.tokens
+    ]
+    assert {claim["sub"] for claim in claims} == {"system:manifest-governance"}
     assert {claim["tenant"] for claim in claims} == {"system"}
 
 

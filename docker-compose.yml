@@ -11,6 +11,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./data/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
       - ./data/local_ontology.sql:/docker-entrypoint-initdb.d/002-local-ontology.sql:ro
+      - ./app/infrastructure/semantic_manifest.sql:/docker-entrypoint-initdb.d/003-semantic-manifest.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U analytics -d analytics"]
       interval: 5s

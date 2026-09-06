@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.cube.contracts import EvidencePack
-from app.evidence.contracts import Claim, HybridEvidencePack
+from app.evidence.contracts import Claim, HybridEvidencePack, SemanticAuditContext
 from app.ontology.contracts import (
     BusinessObject,
     DimensionBinding,
@@ -18,9 +18,11 @@ def compose_hybrid_evidence(
     ontology_events: list[OntologyEvent],
     dimension_bindings: list[DimensionBinding],
     claims: list[Claim],
+    semantic_audit: SemanticAuditContext | None = None,
 ) -> HybridEvidencePack:
     return HybridEvidencePack(
         cube_evidence=cube_evidence,
+        semantic_audit=semantic_audit,
         ontology_objects=ontology_objects,
         ontology_links=ontology_links,
         ontology_events=ontology_events,

@@ -161,6 +161,17 @@ class Claim(BaseModel):
         return self
 
 
+class SemanticAuditContext(BaseModel):
+    """Immutable identity of the governed semantic model used for one analysis."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    manifest_id: str = Field(min_length=1)
+    manifest_version: int = Field(gt=0)
+    manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    capability_id: str = Field(min_length=1)
+
+
 def _model_payloads(value: object) -> object:
     if not isinstance(value, (list, tuple)):
         return value
@@ -171,6 +182,7 @@ class HybridEvidencePack(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
 
     cube_evidence: FrozenEvidencePack
+    semantic_audit: SemanticAuditContext | None = None
     ontology_objects: tuple[FrozenBusinessObject, ...] = ()
     ontology_links: tuple[FrozenOntologyLink, ...] = ()
     ontology_events: tuple[FrozenCampaignEndedEarlyEvent, ...] = ()

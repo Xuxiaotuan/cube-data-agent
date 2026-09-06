@@ -52,6 +52,19 @@ from app.ontology.runtime import (
     OntologyMetadataUnavailableError,
     build_local_ontology_action_services,
 )
+from app.ontology.manifest import (
+    OntologyContextLimitError,
+    SemanticManifest,
+    compile_ontology_context,
+    semantic_manifest_document,
+    validate_manifest_cube_contract,
+)
+from app.ontology.manifest_change import (
+    CreateManifestChange,
+    ManifestChangeRequest,
+    ManifestChangeService,
+    publish_manifest_document,
+)
 from app.presentation import AnswerCard
 
 
@@ -75,6 +88,16 @@ class OntologyApproveRequest(StrictContract):
 class OntologyRejectRequest(StrictContract):
     expected_version: int = Field(gt=0)
     review_reason: NonEmptyStr
+
+
+class ManifestApproveRequest(StrictContract):
+    expected_request_version: int = Field(gt=0)
+    expected_manifest_version: int = Field(gt=0)
+
+
+class ManifestRejectRequest(StrictContract):
+    expected_version: int = Field(gt=0)
+    reason: NonEmptyStr
 
 
 _PUBLIC_ACTION_FIELDS = {
@@ -134,6 +157,13 @@ def _public_ontology_source_detail(value: Any) -> dict[str, Any]:
 def _public_ontology_change(value: Any) -> dict[str, Any]:
     change = OntologyChangeRequest.model_validate(value)
     return change.model_dump(mode="json", include=_PUBLIC_ONTOLOGY_CHANGE_FIELDS)
+
+
+def _public_manifest_change(value: Any) -> dict[str, Any]:
+    change = ManifestChangeRequest.model_validate(value)
+    payload = change.model_dump(mode="json", exclude={"tenant_id"})
+    payload["document"] = semantic_manifest_document(change.document)
+    return payload
 
 
 def _ontology_source_detail(
@@ -285,6 +315,27 @@ def _build_cube_member_exists(settings: Settings, cube_client: CubeClient):
     return member_exists
 
 
+def _build_cube_catalog_provider(settings: Settings, cube_client: CubeClient):
+    system_principal = Principal(
+        role="admin",
+        region=None,
+        subject="system:manifest-governance",
+        tenant="system",
+    )
+
+    async def catalog_provider() -> SemanticCatalog:
+        try:
+            token = create_cube_token(settings, system_principal)
+            with cube_client.token_context(token):
+                return SemanticCatalog.from_meta(await cube_client.get_meta())
+        except Exception:
+            raise OntologyMetadataUnavailableError(
+                "Cube metadata is unavailable"
+            ) from None
+
+    return catalog_provider
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -307,12 +358,23 @@ async def lifespan(app: FastAPI):
                 member_exists=_build_cube_member_exists(settings, cube_client),
             )
             await ontology_actions.probe()
+            manifest_provider = getattr(ontology_actions.lifecycle, "gateway", None)
+            if not callable(getattr(manifest_provider, "get_published_manifest", None)):
+                raise RuntimeError("published semantic manifest provider is unavailable")
+            semantic_manifest = await manifest_provider.get_published_manifest()
+            catalog_provider = _build_cube_catalog_provider(settings, cube_client)
+            validate_manifest_cube_contract(
+                semantic_manifest,
+                await catalog_provider(),
+            )
+            ontology_context = compile_ontology_context(semantic_manifest)
             ontology_capability = ontology_actions.ontology_capability
             action_service = ontology_actions.action_service
             app.state.runtime = AgentScopeRuntime(
                 model=chat_model,
                 cube_capability=cube_capability,
                 ontology_capability=ontology_capability,
+                ontology_context=ontology_context.model_dump(mode="json"),
                 action_service=action_service,
                 history_character_budget=settings.conversation_history_character_budget,
             )
@@ -321,7 +383,13 @@ async def lifespan(app: FastAPI):
             app.state.ontology_capability = ontology_capability
             app.state.action_service = action_service
             app.state.ontology_change_service = ontology_actions.change_service
+            app.state.manifest_change_service = ManifestChangeService(
+                manifest_provider,
+                catalog_provider=catalog_provider,
+            )
             app.state.ontology_action_services = ontology_actions
+            app.state.semantic_manifest = semantic_manifest
+            app.state.ontology_context = ontology_context
             app.state.audit = audit_store
             yield
         finally:
@@ -433,6 +501,25 @@ def _ontology_change_service(request: Request):
     return service
 
 
+def _published_manifest_gateway(request: Request):
+    services = getattr(request.app.state, "ontology_action_services", None)
+    lifecycle = getattr(services, "lifecycle", None)
+    gateway = getattr(lifecycle, "gateway", None)
+    if not callable(getattr(gateway, "get_published_manifest", None)):
+        raise HTTPException(status_code=503, detail="ontology manifest unavailable")
+    return gateway
+
+
+def _manifest_change_service(request: Request):
+    service = getattr(request.app.state, "manifest_change_service", None)
+    required_methods = ("create_draft", "get", "submit", "approve", "reject")
+    if service is None or not all(
+        callable(getattr(service, method, None)) for method in required_methods
+    ):
+        raise HTTPException(status_code=503, detail="manifest governance unavailable")
+    return service
+
+
 def _verified_ontology_principal(request: Request, *, required_scope: str) -> Principal:
     try:
         principal = principal_from_request(request)
@@ -497,6 +584,127 @@ def _raise_ontology_operation_error(
 
 def _raise_ontology_projection_error() -> None:
     raise HTTPException(status_code=500, detail="ontology request failed") from None
+
+
+@app.get("/ontology/manifest")
+async def get_ontology_manifest(request: Request):
+    _verified_ontology_principal(request, required_scope="ontology:read")
+    gateway = _published_manifest_gateway(request)
+    try:
+        manifest = SemanticManifest.model_validate(await gateway.get_published_manifest())
+        return semantic_manifest_document(manifest)
+    except Exception:
+        raise HTTPException(status_code=503, detail="ontology manifest unavailable") from None
+
+
+@app.get("/ontology/context")
+async def get_ontology_context(request: Request):
+    _verified_ontology_principal(request, required_scope="ontology:read")
+    gateway = _published_manifest_gateway(request)
+    try:
+        manifest = SemanticManifest.model_validate(await gateway.get_published_manifest())
+        return compile_ontology_context(manifest).model_dump(mode="json")
+    except OntologyContextLimitError:
+        raise HTTPException(status_code=503, detail="ontology context unavailable") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="ontology manifest unavailable") from None
+
+
+@app.post("/ontology/manifest/change-requests", status_code=201)
+async def create_manifest_change(request: Request):
+    principal = _verified_ontology_principal(request, required_scope="ontology:edit")
+    service = _manifest_change_service(request)
+    body = await _validated_ontology_body(request, CreateManifestChange)
+    try:
+        change = await service.create_draft(body, principal=principal)
+        return _public_manifest_change(change)
+    except Exception as error:
+        _raise_ontology_operation_error(
+            error,
+            hidden_lookup=True,
+            business_validation=True,
+        )
+
+
+@app.get("/ontology/manifest/change-requests/{change_id}")
+async def get_manifest_change(change_id: str, request: Request):
+    principal = _verified_ontology_principal(request, required_scope="ontology:read")
+    service = _manifest_change_service(request)
+    try:
+        change = await service.get(change_id, principal=principal)
+        return _public_manifest_change(change)
+    except Exception as error:
+        _raise_ontology_operation_error(error, hidden_lookup=True)
+
+
+@app.post("/ontology/manifest/change-requests/{change_id}/submit")
+async def submit_manifest_change(change_id: str, request: Request):
+    principal = _verified_ontology_principal(request, required_scope="ontology:edit")
+    service = _manifest_change_service(request)
+    body = await _validated_ontology_body(request, OntologySubmitRequest)
+    try:
+        change = await service.submit(
+            change_id,
+            expected_version=body.expected_version,
+            principal=principal,
+        )
+        return _public_manifest_change(change)
+    except Exception as error:
+        _raise_ontology_operation_error(
+            error,
+            hidden_lookup=True,
+            business_validation=True,
+        )
+
+
+@app.post("/ontology/manifest/change-requests/{change_id}/approve")
+async def approve_manifest_change(change_id: str, request: Request):
+    principal = _verified_ontology_principal(request, required_scope="ontology:approve")
+    service = _manifest_change_service(request)
+    body = await _validated_ontology_body(request, ManifestApproveRequest)
+    try:
+        change = await service.approve(
+            change_id,
+            expected_request_version=body.expected_request_version,
+            expected_manifest_version=body.expected_manifest_version,
+            principal=principal,
+        )
+    except Exception as error:
+        _raise_ontology_operation_error(
+            error,
+            hidden_lookup=True,
+            business_validation=True,
+        )
+
+    published = publish_manifest_document(change.document)
+    context = compile_ontology_context(published)
+    request.app.state.semantic_manifest = published
+    request.app.state.ontology_context = context
+    runtime = getattr(request.app.state, "runtime", None)
+    if runtime is not None:
+        runtime.ontology_context = context.model_dump(mode="json")
+    return _public_manifest_change(change)
+
+
+@app.post("/ontology/manifest/change-requests/{change_id}/reject")
+async def reject_manifest_change(change_id: str, request: Request):
+    principal = _verified_ontology_principal(request, required_scope="ontology:approve")
+    service = _manifest_change_service(request)
+    body = await _validated_ontology_body(request, ManifestRejectRequest)
+    try:
+        change = await service.reject(
+            change_id,
+            expected_version=body.expected_version,
+            reason=body.reason,
+            principal=principal,
+        )
+        return _public_manifest_change(change)
+    except Exception as error:
+        _raise_ontology_operation_error(
+            error,
+            hidden_lookup=True,
+            business_validation=True,
+        )
 
 
 @app.get("/ontology/catalog")
@@ -950,6 +1158,7 @@ def _record_completed_audit(
         ],
         claim_ids=[item.id for item in answer_card.claims],
         action_ids=action_ids,
+        semantic_audit=final_state.get("semantic_audit"),
         error_code=None,
     )
 
@@ -1107,6 +1316,11 @@ async def send_message(thread_id: str, body: MessageRequest, request: Request):
                                     final_state.get("needs_clarification")
                                 ),
                                 "answer_card": answer_card.model_dump(mode="json"),
+                                **(
+                                    {"semantic_audit": final_state["semantic_audit"]}
+                                    if final_state.get("semantic_audit") is not None
+                                    else {}
+                                ),
                                 **(
                                     {"action_proposal": action_proposal}
                                     if action_proposal is not None

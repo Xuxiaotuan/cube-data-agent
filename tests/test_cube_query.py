@@ -93,6 +93,21 @@ def test_catalog_resolves_member_alias_from_cube_ai_context():
     assert semantic.resolve_concept("sales", "毛利额", "measure") == "sales.net_revenue"
 
 
+def test_catalog_resolves_precise_measure_name_from_cube_ai_context():
+    semantic = SemanticCatalog.from_meta({
+        "cubes": [{
+            "name": "sales", "type": "view",
+            "measures": [{
+                "name": "sales.net_revenue",
+                "meta": {"ai_context": {"use_when": ["销售额", "净销售额"]}},
+            }],
+            "dimensions": [],
+        }],
+    })
+
+    assert semantic.resolve_concept("sales", "净销售额", "measure") == "sales.net_revenue"
+
+
 def test_catalog_resolves_member_description_returned_by_planner():
     semantic = SemanticCatalog.from_meta({
         "cubes": [{

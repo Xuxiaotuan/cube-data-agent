@@ -139,6 +139,97 @@ select, input, textarea {
 }
 select, input { padding-inline: var(--space-sm); }
 .workspace-status { margin-block-end: var(--space-md); padding: var(--space-xs) var(--space-sm); border-block: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-2); color: var(--color-neutral); font-family: var(--font-code); font-size: var(--text-xs); }
+.ontology-workspace-tabs { display: flex; gap: var(--space-xs); margin-block-end: var(--space-md); border-bottom: var(--rule-hair) solid var(--color-rule); }
+.ontology-workspace-tabs button { border: 0; border-bottom: 2px solid transparent; padding: var(--space-xs) var(--space-sm); background: transparent; color: var(--color-muted); font-family: var(--font-code); font-size: var(--text-sm); font-weight: 700; cursor: pointer; }
+.ontology-workspace-tabs button.active { border-bottom-color: var(--color-accent); color: var(--color-ink); }
+.capability-workbench { border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-2); }
+.capability-workbench-heading { display: flex; align-items: end; justify-content: space-between; gap: var(--space-md); padding: var(--space-md); border-bottom: var(--rule-hair) solid var(--color-rule); }
+.capability-workbench-heading h2 { margin: 0; font-family: var(--font-display); font-size: var(--text-md); }
+.capability-workbench-heading p, .capability-list-status { margin: var(--space-2xs) 0 0; color: var(--color-muted); font-family: var(--font-code); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.capability-workbench-heading label { display: grid; min-width: min(100%, 18rem); gap: var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); font-weight: 700; }
+.capability-layout { display: grid; grid-template-columns: minmax(13rem, 0.3fr) minmax(0, 1fr); }
+.capability-list-panel { min-width: 0; overflow: hidden; padding: var(--space-md); border-inline-end: var(--rule-hair) solid var(--color-rule); }
+.capability-list { display: grid; min-width: 0; overflow: hidden; gap: var(--space-2xs); margin-block-start: var(--space-sm); }
+.manifest-review-loader { margin-block-start: var(--space-md); padding-block-start: var(--space-md); border-block-start: var(--rule-hair) solid var(--color-rule); }
+.manifest-review-loader label { color: var(--color-muted); font-size: var(--text-xs); font-weight: 700; }
+.manifest-review-loader > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-xs); margin-block-start: var(--space-xs); }
+.manifest-review-loader button, .capability-edit-controls button { min-height: 2.25rem; border: var(--rule-hair) solid var(--color-rule-strong); border-radius: var(--radius-xs); padding-inline: var(--space-sm); background: var(--color-paper); color: var(--color-ink); font-family: var(--font-code); font-size: var(--text-xs); cursor: pointer; }
+.manifest-change-review { margin-block-start: var(--space-md); }
+.manifest-change-card { padding: var(--space-sm); border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper); }
+.manifest-change-card h3 { margin: 0; font-family: var(--font-display); font-size: var(--text-sm); }
+.manifest-change-card p { margin: var(--space-xs) 0 0; color: var(--color-neutral); font-size: var(--text-xs); line-height: 1.45; overflow-wrap: anywhere; }
+.capability-option { width: 100%; min-width: 0; overflow: hidden; border: var(--rule-hair) solid transparent; border-radius: var(--radius-xs); padding: var(--space-sm); background: transparent; color: var(--color-ink); text-align: start; white-space: normal; cursor: pointer; }
+.capability-option[aria-selected="true"] { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.capability-option strong, .capability-option span { display: block; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.capability-option strong { font-family: var(--font-display); font-size: var(--text-sm); }
+.capability-option span { display: -webkit-box; margin-block-start: var(--space-2xs); overflow: hidden; color: var(--color-muted); font-size: var(--text-xs); line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.capability-detail-panel { min-width: 0; padding: var(--space-md); }
+.capability-semantic-card { display: grid; gap: var(--space-sm); }
+.capability-semantic-card h3, .capability-semantic-card h4 { margin: 0; font-family: var(--font-display); }
+.capability-semantic-card h3 { font-size: var(--text-lg); }
+.capability-semantic-card h4 { font-size: var(--text-sm); }
+.capability-semantic-card section { padding-block-start: var(--space-sm); border-block-start: var(--rule-hair) solid var(--color-rule); }
+.capability-semantic-card p { margin: var(--space-2xs) 0 0; color: var(--color-neutral); line-height: 1.55; }
+.capability-semantic-card .capability-id { color: var(--color-muted); font-family: var(--font-code); font-size: var(--text-xs); }
+.definition-runtime-notice, .definition-boundary { margin: 0; padding: var(--space-sm); border-inline-start: 0.2rem solid var(--color-warning); background: var(--color-paper-3); color: var(--color-neutral); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.capability-edit-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); margin-block-start: var(--space-sm); }
+.capability-edit-controls p { flex-basis: 100%; margin: 0; color: var(--color-muted); font-family: var(--font-code); font-size: var(--text-xs); }
+.capability-edit-form { display: grid; gap: var(--space-sm); }
+.capability-edit-form h3 { margin: 0; font-family: var(--font-display); font-size: var(--text-lg); }
+.capability-edit-field { display: grid; gap: var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); font-weight: 700; }
+.capability-edit-field textarea { min-height: 5rem; resize: vertical; padding: var(--space-sm); }
+.capability-edit-form > button[type="submit"] { justify-self: start; min-height: 2.5rem; border: var(--rule-hair) solid var(--color-accent); border-radius: var(--radius-xs); padding-inline: var(--space-md); background: var(--color-accent); color: var(--color-accent-ink); font-family: var(--font-code); font-weight: 700; cursor: pointer; }
+.capability-dependencies { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-block-start: var(--space-xs); }
+.capability-dependencies button { border: var(--rule-hair) solid var(--color-rule-strong); border-radius: var(--radius-xs); padding: var(--space-2xs) var(--space-xs); background: var(--color-paper); color: var(--color-ink); font-family: var(--font-code); font-size: var(--text-xs); cursor: pointer; }
+.capability-graph-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-md); margin-block-start: var(--space-md); }
+.capability-graph { min-width: 0; padding: var(--space-sm); border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper); }
+.capability-graph h3 { margin: 0 0 var(--space-sm); font-family: var(--font-display); font-size: var(--text-sm); }
+.capability-graph-flow { display: grid; grid-template-columns: minmax(7rem, 11rem) auto minmax(0, 1fr); align-items: start; gap: var(--space-sm); min-width: 0; }
+.capability-graph-node { width: 100%; min-width: 0; min-height: 3rem; border: var(--rule-hair) solid var(--color-rule-strong); border-radius: var(--radius-xs); padding: var(--space-xs) var(--space-sm); background: var(--color-paper-3); color: var(--color-ink); font-family: var(--font-code); font-size: var(--text-xs); line-height: 1.4; overflow-wrap: anywhere; text-align: start; white-space: normal; cursor: pointer; }
+.capability-graph-node[data-capability-root] { border-color: var(--color-accent); background: var(--color-accent-soft); font-weight: 700; }
+.capability-graph-node.is-muted { border-style: dashed; color: var(--color-muted); cursor: default; }
+.capability-graph-connector { align-self: center; color: var(--color-muted); font-family: var(--font-code); font-size: var(--text-xs); text-align: center; white-space: normal; }
+.capability-graph-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); align-items: start; gap: var(--space-xs); min-width: 0; }
+.capability-dependency-group { min-width: 0; padding: var(--space-xs); border-inline-start: var(--rule-hair) solid var(--color-rule-strong); }
+.capability-dependency-group h4 { margin: 0 0 var(--space-2xs); color: var(--color-muted); font-family: var(--font-code); font-size: var(--text-xs); }
+.capability-dependency-nodes { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.capability-dependency-nodes .capability-graph-node { flex: 1 1 7rem; width: auto; }
+.manifest-definition-editor { display: grid; gap: var(--space-md); min-width: 0; }
+.manifest-definition-editor > h3 { margin: 0; font-family: var(--font-display); font-size: var(--text-lg); }
+.definition-identity { display: grid; grid-template-columns: minmax(0, 8rem) minmax(0, 1fr); gap: var(--space-xs); }
+.manifest-definition-sections { display: grid; gap: var(--space-xs); min-width: 0; }
+.manifest-definition-section { min-width: 0; border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper); }
+.manifest-definition-section > summary { padding: var(--space-sm); color: var(--color-ink); cursor: pointer; font-family: var(--font-display); font-size: var(--text-sm); font-weight: 700; overflow-wrap: anywhere; }
+.manifest-definition-entries { display: grid; gap: var(--space-sm); min-width: 0; padding: 0 var(--space-sm) var(--space-sm); }
+.manifest-definition-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xs); min-width: 0; padding: var(--space-sm); border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-2); }
+.manifest-definition-card > header, .definition-properties, .definition-choice-field, .manifest-definition-card > .definition-remove { grid-column: 1 / -1; }
+.manifest-definition-card > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xs); }
+.manifest-definition-card h4 { margin: 0; font-family: var(--font-display); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.definition-runtime-badge { border: var(--rule-hair) solid var(--color-rule-strong); border-radius: 999px; padding: var(--space-3xs) var(--space-xs); color: var(--color-muted); font-family: var(--font-code); font-size: var(--text-xs); }
+.definition-runtime-badge.is-supported { border-color: var(--color-semantic); color: var(--color-neutral); }
+.definition-runtime-badge.is-definition_only { border-color: var(--color-warning); }
+.definition-field { display: grid; min-width: 0; gap: var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); font-weight: 700; }
+.definition-field input, .definition-field select, .definition-field textarea { width: 100%; min-width: 0; padding: var(--space-xs); }
+.definition-field textarea { min-height: 5rem; resize: vertical; }
+.definition-choice-field { display: flex; flex-wrap: wrap; gap: var(--space-xs); min-width: 0; margin: 0; border: 0; padding: var(--space-xs) 0 0; }
+.definition-choice-field legend { width: 100%; color: var(--color-muted); font-size: var(--text-xs); font-weight: 700; }
+.definition-choice-field label { display: flex; align-items: center; gap: var(--space-2xs); min-width: 0; color: var(--color-neutral); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.definition-choice-field input { min-height: 1rem; }
+.definition-choice-field p { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
+.definition-properties { display: grid; gap: var(--space-xs); min-width: 0; padding-block-start: var(--space-xs); border-block-start: var(--rule-hair) solid var(--color-rule); }
+.definition-properties > h4 { margin: 0; }
+.definition-property-card { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: var(--space-xs); min-width: 0; padding: var(--space-xs); border: var(--rule-hair) solid var(--color-rule); }
+.definition-add, .definition-remove { justify-self: start; min-height: 2.25rem; border: var(--rule-hair) solid var(--color-rule-strong); border-radius: var(--radius-xs); padding: var(--space-2xs) var(--space-sm); background: var(--color-paper); color: var(--color-ink); font-family: var(--font-code); font-size: var(--text-xs); white-space: normal; cursor: pointer; }
+.definition-remove { color: var(--color-error); }
+.manifest-preview-host { display: grid; grid-template-columns: minmax(12rem, 0.35fr) minmax(0, 1fr); gap: var(--space-xs); min-width: 0; }
+.manifest-definition-diff, .manifest-document-preview { min-width: 0; padding: var(--space-sm); border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper); }
+.manifest-definition-diff h3 { margin: 0; font-family: var(--font-display); font-size: var(--text-sm); }
+.manifest-definition-diff p, .manifest-definition-diff ul { margin: var(--space-xs) 0 0; color: var(--color-neutral); font-size: var(--text-xs); }
+.manifest-document-preview > summary { color: var(--color-accent); cursor: pointer; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.manifest-document-preview pre { max-height: 24rem; overflow: auto; margin: var(--space-xs) 0 0; padding: var(--space-sm); background: var(--color-paper-2); font-family: var(--font-code); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.manifest-validation { color: var(--color-error); font-size: var(--text-sm); }
+.manifest-validation ul { margin: 0; padding-inline-start: var(--space-lg); }
+.manifest-definition-editor > button[type="submit"] { justify-self: start; min-height: 2.5rem; border: var(--rule-hair) solid var(--color-accent); border-radius: var(--radius-xs); padding-inline: var(--space-md); background: var(--color-accent); color: var(--color-accent-ink); font-family: var(--font-code); font-weight: 700; cursor: pointer; }
 .semantic-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-md); align-items: start; }
 .topology-panel, .ontology-inspector { min-width: 0; border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-2); }
 .topology-panel { overflow: hidden; }
@@ -314,6 +405,13 @@ th { background: var(--color-paper); color: var(--color-muted); font-size: var(-
   .app-header { grid-template-columns: auto 1fr; }
   .connection { display: none; }
   .view-heading { align-items: flex-start; flex-direction: column; gap: var(--space-sm); }
+  .capability-workbench-heading { align-items: stretch; flex-direction: column; }
+  .capability-workbench-heading label { min-width: 0; }
+  .capability-layout, .capability-graph-grid, .manifest-preview-host { grid-template-columns: minmax(0, 1fr); }
+  .capability-list-panel { border-inline-end: 0; border-block-end: var(--rule-hair) solid var(--color-rule); }
+  .capability-graph-flow { grid-template-columns: minmax(0, 1fr); }
+  .capability-graph-groups { grid-template-columns: minmax(0, 1fr); }
+  .capability-graph-connector { text-align: start; }
   .ontology-toolbar { width: 100%; justify-content: space-between; }
   .topology-meta, .chart-header, .table-header { align-items: flex-start; flex-direction: column; }
   .topology-controls { grid-template-columns: minmax(0, 1fr); }
@@ -334,7 +432,7 @@ th { background: var(--color-paper); color: var(--color-muted); font-size: var(-
   .bubble { max-width: calc(100% - 2.75rem); }
   .result, .assistant-response .result { max-width: calc(100% - 2.75rem); }
   .composer > button { padding-inline: var(--space-sm); }
-  .trace-grid, .semantic-fields { grid-template-columns: minmax(0, 1fr); }
+  .trace-grid, .semantic-fields, .definition-identity, .manifest-definition-card { grid-template-columns: minmax(0, 1fr); }
   .view-controls { width: 100%; justify-content: space-between; }
   .chart-type-label { display: flex; align-items: center; }
   .drawer { width: 100%; padding: var(--space-lg) var(--space-md); }

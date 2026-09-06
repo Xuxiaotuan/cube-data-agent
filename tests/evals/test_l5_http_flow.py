@@ -35,13 +35,11 @@ ADMIN_DSN = os.getenv(
 MODEL_AUTHORED_FINAL = (
     "华南销售变化与夏季促销提前结束在时间和区域上重合；这只是关联，建议人工复核活动执行情况。"
 )
-EXPECTED_HYBRID_ANSWER = (
-    "事实：已验证 Cube 数字证据。\n"
-    "事实：已验证 Ontology 业务证据。\n"
-    "关联：Cube 数字与 Ontology 业务证据在时间和业务维度上重合；该关联不证明因果。\n"
-    "待确认假设：活动提前结束可能影响了销售表现。\n"
-    "建议：复核华南活动提前结束情况。"
-)
+def assert_concrete_hybrid_answer(answer: str) -> None:
+    assert "151,528.00" in answer and "华南" in answer
+    assert "夏季促销" in answer and "2026-07-20" in answer
+    assert "2026-07-31" in answer and "不证明因果" in answer
+    assert "待确认假设" in answer and "建议" in answer
 
 
 class ScriptedL5Agent(AgentBase):
@@ -83,8 +81,8 @@ class ScriptedL5Agent(AgentBase):
             (
                 "finalize_hybrid_analysis",
                 {
-                    "hypothesis": "活动提前结束可能影响了销售表现。",
-                    "recommendation": "复核华南活动提前结束情况。",
+                    "include_hypothesis": True,
+                    "include_recommendation": True,
                 },
             ),
             (
@@ -281,7 +279,7 @@ async def test_l5_http_flow_uses_real_local_ontology_and_requires_signed_confirm
             completed = next(payload for name, payload in events if name == "completed")
             proposal = completed["action_proposal"]
 
-            assert completed["answer"] == EXPECTED_HYBRID_ANSWER
+            assert_concrete_hybrid_answer(completed["answer"])
             assert MODEL_AUTHORED_FINAL not in response.text
             assert proposal["status"] == "awaiting_confirmation"
             assert _review_rows(idempotency_key) == []
@@ -336,7 +334,7 @@ async def test_l5_http_flow_uses_real_local_ontology_and_requires_signed_confirm
             "tenant-a",
             "user-42",
             "campaign:summer-2026",
-            "建议：复核华南活动提前结束情况。",
+            "建议：复核相关业务事件与指标变化。",
             "succeeded",
         )
         assert operation_id.startswith("local-review:")
@@ -439,7 +437,7 @@ async def test_real_cube_and_postgres_hybrid_flow_reaches_asgi_completed(
                 assert events[-1][0] == "completed", events[-1]
                 completed = events[-1][1]
                 proposal = completed["action_proposal"]
-                assert completed["answer"] == EXPECTED_HYBRID_ANSWER
+                assert_concrete_hybrid_answer(completed["answer"])
                 assert MODEL_AUTHORED_FINAL not in response.text
                 assert _review_rows(idempotency_key) == []
 
@@ -477,7 +475,7 @@ async def test_real_cube_and_postgres_hybrid_flow_reaches_asgi_completed(
                 "tenant-a",
                 "user-42",
                 "campaign:summer-2026",
-                "建议：复核华南活动提前结束情况。",
+                "建议：复核相关业务事件与指标变化。",
             )
             assert rows[0][4].startswith("local-review:")
             assert rows[0][5] == "succeeded"

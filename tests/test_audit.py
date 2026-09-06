@@ -97,6 +97,35 @@ def test_audit_store_records_principal_and_hybrid_reference_ids(tmp_path):
     assert json.loads(row[4]) == ["action:review-1"]
 
 
+def test_audit_store_records_semantic_manifest_identity(tmp_path):
+    path = tmp_path / "audit.sqlite"
+    store = AuditStore(path)
+    semantic_audit = {
+        "manifest_id": "sales-ontology-manifest",
+        "manifest_version": 1,
+        "manifest_hash": "a" * 64,
+        "capability_id": "sales_lookup",
+    }
+
+    store.record(
+        run_id="run-semantic",
+        thread_id="thread-1",
+        query={"measures": ["sales.net_revenue"]},
+        skill="sales_analytics",
+        model_version="v1",
+        latency_ms=5,
+        result_row_count=1,
+        semantic_audit=semantic_audit,
+    )
+
+    with sqlite3.connect(path) as conn:
+        value = conn.execute(
+            "SELECT semantic_audit_json FROM query_audit WHERE run_id = ?",
+            ("run-semantic",),
+        ).fetchone()[0]
+    assert json.loads(value) == semantic_audit
+
+
 def test_audit_store_appends_redacted_action_state_transition(tmp_path):
     path = tmp_path / "audit.sqlite"
     store = AuditStore(path)

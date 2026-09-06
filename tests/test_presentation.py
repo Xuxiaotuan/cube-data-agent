@@ -3,6 +3,24 @@ import pytest
 from app.presentation import AnswerCard
 
 
+def test_answer_card_exposes_manifest_audit_and_trace():
+    audit = {
+        "manifest_id": "sales-ontology-manifest",
+        "manifest_version": 1,
+        "manifest_hash": "a" * 64,
+        "capability_id": "sales_lookup",
+    }
+
+    card = AnswerCard.from_state(
+        {"question": "查询销售额", "answer": "销售额为 100 元", "semantic_audit": audit}
+    )
+
+    assert card.semantic_audit == audit
+    semantic_step = next(step for step in card.trace if step.id == "manifest")
+    assert "sales_lookup" in semantic_step.summary
+    assert semantic_step.output == audit
+
+
 def test_answer_card_links_metrics_and_charts_to_evidence():
     card = AnswerCard.from_state(
         {
@@ -97,7 +115,9 @@ def test_answer_card_renders_structured_claim_without_model_authored_text():
         }
     )
 
-    assert card.claims[0].display_text == "事实：已验证 Cube 数字证据。"
+    assert card.claims[0].display_text == (
+        "事实：查询 sales 未返回可陈述的数据；当前证据不足，不能给出数值结论。"
+    )
     assert "text" not in card.claims[0].model_dump()
     assert "causal" not in card.claims[0].model_dump()
 
@@ -123,6 +143,71 @@ def test_answer_card_namespaces_sources_per_run():
     assert card.evidence[0].canonical_id == "cube:main"
     assert card.tables[0].source_refs == ["run-42:cube:main"]
     assert card.tables[0].row_source_refs == ["run-42:cube:main:row:0"]
+
+
+def test_answer_card_disambiguates_current_and_previous_query_sources():
+    card = AnswerCard.from_state(
+        {
+            "hybrid_evidence": {
+                "cube_evidence": {
+                    "intent": "period_comparison",
+                    "query_summary": {
+                        "query": [
+                            {
+                                "name": "current",
+                                "role": "baseline",
+                                "period": "current",
+                                "measure": "sales.net_revenue",
+                                "query": {
+                                    "measures": ["sales.net_revenue"],
+                                    "dimensions": [],
+                                    "filters": [],
+                                    "timeDimensions": [
+                                        {"dimension": "sales.order_date", "dateRange": ["2026-07-01", "2026-07-31"]}
+                                    ],
+                                },
+                            },
+                            {
+                                "name": "previous",
+                                "role": "baseline",
+                                "period": "previous",
+                                "measure": "sales.net_revenue",
+                                "query": {
+                                    "measures": ["sales.net_revenue"],
+                                    "dimensions": [],
+                                    "filters": [],
+                                    "timeDimensions": [
+                                        {"dimension": "sales.order_date", "dateRange": ["2026-06-01", "2026-06-30"]}
+                                    ],
+                                },
+                            },
+                        ]
+                    },
+                    "result_sets": [
+                        {"query_id": "current", "purpose": "baseline", "rows": [{"sales.net_revenue": "80"}]},
+                        {"query_id": "previous", "purpose": "baseline", "rows": [{"sales.net_revenue": "100"}]},
+                    ],
+                },
+                "claims": [
+                    {
+                        "id": "comparison",
+                        "type": "fact",
+                        "fact_kind": "cube_observation",
+                        "evidence_refs": ["cube:current:row:0", "cube:previous:row:0"],
+                    }
+                ],
+            }
+        }
+    )
+
+    sources = {item.canonical_id: item for item in card.evidence}
+    assert sources["cube:current"].purpose == (
+        "baseline · 本期 2026-07-01 至 2026-07-31 · 查询 current"
+    )
+    assert sources["cube:previous"].purpose == (
+        "baseline · 上期 2026-06-01 至 2026-06-30 · 查询 previous"
+    )
+    assert "同口径比较减少 20（-20.00%）" in card.claims[0].display_text
 
 
 def test_ontology_only_answer_has_clickable_structured_sources():
@@ -396,7 +481,8 @@ def test_answer_card_exposes_hybrid_claims_and_clickable_ontology_sources():
     claim = card.claims[0]
     assert claim.type == "association"
     assert claim.display_text == (
-        "关联：Cube 数字与 Ontology 业务证据在时间和业务维度上重合；该关联不证明因果。"
+        "关联：引用的查询未提供可核对期间，活动“夏季促销”的提前结束日为 "
+        "2026-07-20，未验证时间关联；不证明因果。"
     )
     assert claim.source_refs == [
         "run-42:cube:sales%2Fjuly:row:0",

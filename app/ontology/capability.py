@@ -57,7 +57,7 @@ class OntologyCapability:
             for related_id in related_object_ids
         ]
         bindings = await self._gateway.get_dimension_bindings(
-            {object_id},
+            {object_id, *related_object_ids},
             principal=principal,
         )
         return {

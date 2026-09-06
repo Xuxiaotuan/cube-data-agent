@@ -19,6 +19,7 @@ from app.ontology.contracts import (
     OntologyLink,
     ObjectType,
 )
+from app.ontology.manifest import SemanticManifest
 
 
 class DefinitiveOntologyActionError(RuntimeError):
@@ -46,6 +47,8 @@ class CampaignReviewResult(BaseModel):
 
 @runtime_checkable
 class OntologyGateway(Protocol):
+    async def get_published_manifest(self) -> SemanticManifest: ...
+
     async def list_sources(
         self,
         target_kind: OntologyTargetKind | None = None,

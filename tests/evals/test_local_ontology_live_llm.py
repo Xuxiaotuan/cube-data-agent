@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 
 import httpx
 import pytest
@@ -14,6 +15,7 @@ from app.cube.capability import CubeCapability
 from app.cube.client import CubeClient
 from app.llm import build_chat_model
 from app.ontology.runtime import build_local_ontology_action_services
+from app.ontology.manifest import compile_ontology_context
 
 
 pytestmark = [
@@ -46,6 +48,9 @@ async def test_real_agentscope_deepseek_routes_hybrid_question_without_action(tm
         cube_capability=cube,
         ontology_capability=services.ontology_capability,
         action_service=services.action_service,
+        ontology_context=compile_ontology_context(
+            await services.lifecycle.gateway.get_published_manifest()
+        ).model_dump(mode="json"),
         session_store=SessionStore(tmp_path / "sessions.sqlite"),
     )
     live_principal = Principal(
@@ -98,20 +103,16 @@ async def test_real_agentscope_deepseek_routes_hybrid_question_without_action(tm
         and isinstance(output.get("capability"), str)
     ]
     if events[-1].kind != "completed":
-        assert "cube_query" in routed_capabilities
-        assert "ontology_search" in routed_capabilities
-        assert "action_proposal" not in routed_capabilities
-        assert events[-1].kind == "failed"
-        assert events[-1].payload.get("code") == "TOOL_CONTRACT_INPUT"
-        assert failed_capabilities
-        assert set(failed_capabilities) == {"hybrid_evidence"}
-        pytest.xfail(
-            "live model routed both data sources but did not satisfy one or more "
-            "hybrid evidence input contracts; "
-            f"failed_capabilities={failed_capabilities}, terminal={events[-1].payload}"
+        pytest.fail(
+            "live hybrid analysis did not complete; "
+            f"routed={routed_capabilities}, failed={failed_capabilities}, terminal={events[-1].payload}"
         )
     capabilities = events[-1].payload["capabilities_used"]
-    assert "cube_query" in capabilities
+    if "cube_query" not in capabilities:
+        pytest.fail(json.dumps({
+            "answer": events[-1].payload.get("answer"),
+            "steps": [event.payload.get("step") for event in events if event.kind == "trace"],
+        }, ensure_ascii=False, default=str))
     assert "ontology_search" in capabilities
     assert "ontology_events" in capabilities
     assert "hybrid_evidence" in capabilities

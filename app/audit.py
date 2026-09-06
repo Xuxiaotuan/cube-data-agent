@@ -31,6 +31,7 @@ class AuditStore:
                     ontology_evidence_refs_json TEXT NOT NULL DEFAULT '[]',
                     claim_ids_json TEXT NOT NULL DEFAULT '[]',
                     action_ids_json TEXT NOT NULL DEFAULT '[]',
+                    semantic_audit_json TEXT,
                     error_code TEXT,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )"""
@@ -59,6 +60,8 @@ class AuditStore:
                 conn.execute(
                     "ALTER TABLE query_audit ADD COLUMN action_ids_json TEXT NOT NULL DEFAULT '[]'"
                 )
+            if "semantic_audit_json" not in columns:
+                conn.execute("ALTER TABLE query_audit ADD COLUMN semantic_audit_json TEXT")
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS run_event (
                     event_id TEXT PRIMARY KEY,
@@ -102,6 +105,7 @@ class AuditStore:
         ontology_evidence_refs: list[str] | None = None,
         claim_ids: list[str] | None = None,
         action_ids: list[str] | None = None,
+        semantic_audit: dict[str, Any] | None = None,
     ) -> None:
         query_payload: Any = queries if queries is not None else query
         query_count = len(queries) if queries is not None else (1 if query else 0)
@@ -114,18 +118,24 @@ class AuditStore:
         )
         claim_ids_json = json.dumps(claim_ids or [], ensure_ascii=False, sort_keys=True)
         action_ids_json = json.dumps(action_ids or [], ensure_ascii=False, sort_keys=True)
+        semantic_audit_json = (
+            json.dumps(semantic_audit, ensure_ascii=False, sort_keys=True)
+            if semantic_audit is not None
+            else None
+        )
         with sqlite3.connect(self.path) as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO query_audit
                 (run_id, thread_id, skill, model_version, query_hash, query_count,
                  result_hash, evidence_refs_json, latency_ms, result_row_count,
                  capabilities_used_json, principal_subject, principal_tenant,
-                 ontology_evidence_refs_json, claim_ids_json, action_ids_json, error_code)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 ontology_evidence_refs_json, claim_ids_json, action_ids_json,
+                 semantic_audit_json, error_code)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (run_id, thread_id, skill, model_version, query_hash, query_count,
                  result_hash, refs_json, latency_ms, result_row_count, capabilities_json,
                  principal_subject, principal_tenant, ontology_refs_json, claim_ids_json,
-                 action_ids_json, error_code),
+                 action_ids_json, semantic_audit_json, error_code),
             )
             payload = {
                 "thread_id": thread_id,
@@ -140,6 +150,7 @@ class AuditStore:
                 "ontology_evidence_refs": ontology_evidence_refs or [],
                 "claim_ids": claim_ids or [],
                 "action_ids": action_ids or [],
+                "semantic_audit": semantic_audit,
                 "error_code": error_code,
             }
             self._append_event(

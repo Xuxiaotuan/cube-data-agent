@@ -7,7 +7,34 @@ from urllib.parse import quote
 from app.ontology.bindings import DimensionBindingResolver
 
 if TYPE_CHECKING:
+    from app.cube.contracts import EvidencePack
+    from app.ontology.contracts import DimensionBinding
     from app.evidence.contracts import Claim, HybridEvidencePack
+
+
+def matching_cube_bindings(
+    cube: EvidencePack, bindings: Iterable[DimensionBinding],
+) -> set[str]:
+    """Find bindings actually observed in this query bundle, not all read neighbors."""
+    queries = _canonical_cube_queries(cube.query_summary)
+    matched = set()
+    for binding in bindings:
+        filters = [_query_filters(query).get(binding.cube_member_id, ()) for query in queries]
+        if any(filters):
+            observed = all(
+                group and all(operator == "equals" and values for operator, values in group)
+                and binding.cube_filter_value in {value for _, values in group for value in values}
+                for group in filters
+            )
+        else:
+            observed = any(
+                binding.cube_member_id in result.columns
+                and any(str(row.get(binding.cube_member_id)) == binding.cube_filter_value for row in result.rows)
+                for result in cube.result_sets
+            )
+        if observed:
+            matched.add(binding.binding_id)
+    return matched
 
 
 def validate_hybrid_evidence(pack: HybridEvidencePack) -> None:

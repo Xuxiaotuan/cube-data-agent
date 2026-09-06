@@ -16,6 +16,22 @@ def _intent(state: dict[str, Any]) -> str:
 
 
 def _generic_query(state: dict[str, Any]) -> dict[str, Any]:
+    if _intent(state) == "period_comparison":
+        result_sets = []
+        for spec in state["query_specs"]:
+            rows = state["cube_results"][spec["name"]].get("data", [])
+            result_sets.append(ResultEvidence(
+                query_id=spec["name"], purpose=spec["period"],
+                columns=list(rows[0]) if rows else [], rows=rows, row_count=len(rows),
+            ))
+        return {
+            "evidence": {"query": state["cube_queries"],
+                "row_count": sum(item.row_count for item in result_sets),
+                # Unqualified key values always describe the current period;
+                # the previous period remains in its own dated result set.
+                "data": result_sets[0].rows},
+            "result_sets": result_sets,
+        }
     rows = state["cube_result"].get("data", [])
     evidence = {"query": state["cube_query"], "row_count": len(rows), "data": rows}
     result_set = ResultEvidence(

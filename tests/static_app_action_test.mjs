@@ -18,6 +18,8 @@ class FakeElement {
     this.value = "";
     this.disabled = false;
     this.hidden = false;
+    this.style = {};
+    this.attributes = {};
   }
 
   appendChild(child) {
@@ -36,7 +38,7 @@ class FakeElement {
     return this.queries.get(selector);
   }
 
-  setAttribute() {}
+  setAttribute(name, value) { this.attributes[name] = String(value); }
   replaceWith(replacement) { this.replacement = replacement; }
   scrollIntoView() {}
   focus() {}
@@ -93,7 +95,29 @@ const context = {
 };
 context.globalThis = context;
 vm.createContext(context);
+vm.runInContext(fs.readFileSync(new URL("../app/static/charts.js", import.meta.url), "utf8"), context);
 vm.runInContext(fs.readFileSync(new URL("../app/static/app.js", import.meta.url), "utf8"), context);
+
+const equalParts = {
+  type: "bar", dimension: "category", measure: "amount", allowed_types: ["bar", "pie"],
+  data: ["a", "b", "c", "d"].map((category) => ({ category, amount: 10 })),
+  source_refs: ["query"], row_source_refs: ["a", "b", "c", "d"],
+};
+const pie = context.renderPieChart(equalParts);
+const sectors = pie.children[0].children;
+assert.equal(sectors.length, 4);
+const firstArc = Number(sectors[0].attributes["stroke-dasharray"].split(" ")[0]);
+assert.ok(Math.abs(firstArc - Math.PI * 70 / 2) < 1e-8, "equal quarter must span a quarter of the actual circumference");
+assert.ok(Math.abs(Number(sectors[3].attributes["stroke-dashoffset"]) + Math.PI * 105) < 1e-8);
+assert.deepEqual(Array.from(context.supportedChartTypes({ ...equalParts, allowed_types: ["bar"] }), (t) => t.value), ["bar"]);
+const summary = new FakeElement();
+context.appendDataConclusion(summary, { text: "", visualizations: [{ ...equalParts, measure: "margin" }] });
+assert.equal(summary.children.length, 0, "frontend must not invent a total for ratios or an unverified conclusion");
+const signedChart = context.renderChart({ ...equalParts, allowed_types: ["bar"],
+  data: [{ category: "loss", amount: -10 }, { category: "gain", amount: 10 }] }, "bar");
+const signedBars = signedChart.children[0].children.filter((node) => node.tagName === "RECT");
+assert.ok(signedBars.every((node) => Number(node.attributes.height) > 0), "losses must have positive SVG bar heights below zero");
+assert.notEqual(signedBars[0].attributes.y, signedBars[1].attributes.y);
 assert.deepEqual([...sessionValues], [["cube-data-agent.thread-id", "web-thread-id"]], "only the non-secret conversation id is kept for same-tab refreshes");
 
 const proposal = {

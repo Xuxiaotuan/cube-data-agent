@@ -292,6 +292,8 @@ async def test_workflow_runs_single_sales_query_without_llm_or_database():
         "description": "已完成订单的净销售额",
         "definition": "支付金额扣除退款金额",
         "formula": "pay_amount - refund_amount",
+        "unit": None,
+        "additive": False,
         "constraints": {},
         "caveats": ["不包含未完成订单"],
         "do_not_use_when": ["查询原始支付金额"],

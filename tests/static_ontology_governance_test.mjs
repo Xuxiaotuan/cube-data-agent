@@ -253,6 +253,7 @@ const context = {
 context.globalThis = context;
 root("#development-identity-field").hidden = true;
 vm.createContext(context);
+vm.runInContext(fs.readFileSync(new URL("../app/static/charts.js", import.meta.url), "utf8"), context);
 vm.runInContext(fs.readFileSync(new URL("../app/static/app.js", import.meta.url), "utf8"), context);
 
 const source = {
@@ -354,6 +355,12 @@ const renderedTopology = context.renderOntologyTopology(topology);
 assert.equal(renderedTopology.querySelectorAll(".ontology-node").length, 5);
 assert.equal(renderedTopology.querySelectorAll(".ontology-edge-hit").length, 3);
 assert.equal(renderedTopology.querySelectorAll(".ontology-layer").length, 3, "topology has explicit business, event and Cube layers");
+assert.ok(renderedTopology.querySelector('[aria-label="适应画布"]'), "large graphs need a fit action");
+const sameColumnEdge = renderedTopology.querySelectorAll(".ontology-edge-line").find((path) => {
+  const route = path.getAttribute("d");
+  return route.startsWith("M 246 ");
+});
+assert.ok(sameColumnEdge);
 assert.match(
   renderedTopology.querySelector(".ontology-edge-line").getAttribute("d"),
   /H .* V .* H/,
@@ -494,6 +501,9 @@ assert.equal(typeof context.semanticMemberLabel, "function", "semantic members n
 assert.equal(context.semanticMemberLabel("sales.net_revenue"), "销售额（元）");
 assert.equal(context.semanticMemberLabel("sales.product_category"), "商品品类");
 assert.equal(context.semanticMemberLabel("object_id"), "业务对象 ID");
+assert.equal(context.semanticMemberLabel("sales.order_date.week"), "周起始日期");
+assert.equal(context.formatDataValue("sales.order_date.week", "2026-06-29T00:00:00.000"), "2026-06-29");
+assert.equal(context.datasetTitle({ title: "breakdown · 查询 q1", dimension: "sales.region" }), "按销售区域拆分");
 assert.equal(context.datasetTitle({ title: "breakdown", dimension: "sales.region" }), "按销售区域拆分");
 assert.equal(
   context.datasetTitle({ title: "breakdown", data: [{ "sales.region": "华南", "sales.net_revenue": "151528.00" }] }),
@@ -542,6 +552,7 @@ assert.equal(metricPresentation.label, "销售额（元）");
 assert.equal(metricPresentation.value, "151,528.00");
 
 const whySpec = {
+  allowed_types: ["bar", "pie"],
   title: "breakdown",
   dimension: "sales.product_category",
   measure: "sales.net_revenue",

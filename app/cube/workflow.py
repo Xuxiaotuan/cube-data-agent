@@ -492,6 +492,8 @@ class CubeDataWorkflow:
                 "description": measure.description if measure else None,
                 "definition": measure_context.get("definition"),
                 "formula": measure_context.get("formula"),
+                "unit": measure_context.get("unit"),
+                "additive": measure_context.get("additive") is True,
                 "constraints": measure_context.get("constraints", {}),
                 "caveats": measure_context.get("caveats", []),
                 "do_not_use_when": measure_context.get("do_not_use_when", []),
@@ -510,7 +512,9 @@ class CubeDataWorkflow:
                 (
                     "system",
                     "你是业务数据分析助手。只能依据给定 evidence 回答，不得编造数据。"
-                    "用中文简洁说明结果、口径和时间范围。\nSkill Instructions："
+                    "用中文一至三句说明有证据的结论、口径和时间范围。"
+                    "界面已展示图表和原始表格，除非用户明确要求，否则不复述逐行数据或输出表格。"
+                    "不得对均值、比率、去重计数或库存快照擅自求和。\nSkill Instructions："
                     + state.get("skill_definition", {}).get("instructions", ""),
                 ),
                 (

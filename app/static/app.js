@@ -136,16 +136,21 @@ const businessMemberLabels = {
 };
 
 function semanticMemberLabel(memberId) {
+  const bucket = String(memberId || "").split(".").at(-1);
+  const timeLabels = { day: "日期", week: "周起始日期", month: "月份", quarter: "季度起始日期", year: "年份", hour: "小时", minute: "分钟", second: "秒" };
+  if (String(memberId || "").split(".").length >= 3 && timeLabels[bucket]) return timeLabels[bucket];
   return businessMemberLabels[memberId] || cubeMemberCopy[memberId]?.zh || semanticLabels[memberId]?.split(" / ")[0] || memberId || "数据";
 }
 
 function datasetTitle(spec) {
+  if (spec.granularity) return `${semanticMemberLabel(spec.measure)} · ${semanticMemberLabel(spec.dimension)}`;
+  const title = String(spec.title || "").split(" · ")[0];
   const inferredDimension = spec.dimension || Object.keys(spec.data?.[0] || {}).find((key) => ["sales.region", "sales.product_category"].includes(key));
-  if (spec.title === "breakdown" && inferredDimension) return `按${semanticMemberLabel(inferredDimension)}拆分`;
-  if (spec.title === "baseline") return "期间指标概览";
-  if (spec.title === "metric_lookup") return "指标查询结果";
+  if (title === "breakdown" && inferredDimension) return `按${semanticMemberLabel(inferredDimension)}拆分`;
+  if (title === "baseline") return "期间指标概览";
+  if (title === "metric_lookup") return "指标查询结果";
   if (spec.title === "业务对象" && spec.data?.length === 1 && spec.data[0].name) return `业务对象 · ${spec.data[0].name}`;
-  return spec.title || "分析结果";
+  return title || "分析结果";
 }
 
 function formatDataValue(memberId, value) {
@@ -157,6 +162,7 @@ function formatDataValue(memberId, value) {
   };
   if (valueLabels[memberId]?.[value]) return valueLabels[memberId][value];
   if (memberId?.endsWith(".month") && /^\d{4}-\d{2}/.test(String(value))) return String(value).slice(0, 7);
+  if (/\.(week|day|quarter)$/.test(memberId || "") && /^\d{4}-\d{2}-\d{2}/.test(String(value))) return String(value).slice(0, 10);
   if (memberId?.endsWith("_date") && /^\d{4}-\d{2}-\d{2}/.test(String(value))) return String(value).slice(0, 10);
   const numeric = Number(value);
   if (!Number.isFinite(numeric) || !businessMemberLabels[memberId]) return String(value);
@@ -277,6 +283,12 @@ function renderEvidenceSource(source) {
   const measure = source?.query?.measures?.[0];
   appendEvidenceFact(facts, "指标", measure && semanticMemberLabel(measure));
   appendEvidenceFact(facts, "时间范围", sourceTimeRange(source));
+  (source?.query?.timeDimensions || []).forEach((time) => {
+    if (!time.granularity || source?.rows?.length !== 1) return;
+    const member = `${time.dimension}.${time.granularity}`;
+    const value = source.rows[0][member];
+    if (value != null) appendEvidenceFact(facts, semanticMemberLabel(member), formatDataValue(member, value));
+  });
   appendEvidenceFact(facts, "筛选条件", sourceFilterSummary(source));
   appendEvidenceFact(facts, "指标口径", source?.semantic_context?.definition || source?.semantic_context?.description);
   const caveats = source?.semantic_context?.caveats;
@@ -322,6 +334,7 @@ function answerContextText(semanticContext) {
 }
 
 function breakdownEquation(questionText, spec) {
+  if (!spec?.allowed_types?.includes("pie")) return "";
   if (!/为什么|怎么.*(?:来|算)|构成/.test(questionText || "") || spec?.title !== "breakdown") return "";
   const rows = spec.data || [];
   if (!spec.dimension || !spec.measure || rows.length < 2 || rows.length > 6) return "";
@@ -1838,12 +1851,16 @@ function renderOntologyTopology(topology, options = {}) {
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     const forward = end.x >= start.x;
     const startX = start.x + (forward ? 96 : -96);
-    const endX = end.x + (forward ? -96 : 96);
+    const endX = start.x === end.x ? end.x + 96 : end.x + (forward ? -96 : 96);
     const laneOffset = ((index % 5) - 2) * 12;
     const laneX = start.x === end.x
       ? start.x + 120 + sameColumnRoute++ * 18
       : (startX + endX) / 2 + laneOffset;
-    path.setAttribute("d", `M ${startX} ${start.y} H ${laneX} V ${end.y} H ${endX}`);
+    const skipsLayer = Math.abs(start.x - end.x) > 400;
+    const corridorY = Math.min(start.y, end.y) - 55 - (index % 3) * 12;
+    path.setAttribute("d", skipsLayer
+      ? `M ${startX} ${start.y} H ${startX + 35} V ${corridorY} H ${endX - 35} V ${end.y} H ${endX}`
+      : `M ${startX} ${start.y} H ${laneX} V ${end.y} H ${endX}`);
     path.classList.add("ontology-edge-line");
     const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
     hit.setAttribute("d", path.getAttribute("d"));
@@ -1852,9 +1869,10 @@ function renderOntologyTopology(topology, options = {}) {
     if (edge.sourceRecord) hit.addEventListener("click", () => selectOntologySource(edge.sourceRecord));
     const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
     label.setAttribute("x", laneX);
-    label.setAttribute("y", (start.y + end.y) / 2 - 8);
+    label.setAttribute("y", skipsLayer ? corridorY - 8 : (start.y + end.y) / 2 - 8);
     label.setAttribute("text-anchor", "middle");
-    label.textContent = edge.label;
+    label.textContent = edge.label.split(" / ")[0];
+    const title = document.createElementNS("http://www.w3.org/2000/svg", "title"); title.textContent = edge.label; group.appendChild(title);
     group.appendChild(path);
     group.appendChild(hit);
     group.appendChild(label);
@@ -1888,7 +1906,29 @@ function renderOntologyTopology(topology, options = {}) {
     else button.disabled = true;
     root.appendChild(button);
   });
-  return root;
+  return topologyViewport(root, layout);
+}
+
+function topologyViewport(map, layout) {
+  const shell = document.createElement("section"); shell.className = "topology-canvas";
+  const controls = document.createElement("div"); controls.className = "topology-controls";
+  const viewport = document.createElement("div"); viewport.className = "topology-viewport";
+  const indicator = document.createElement("output");
+  let scale = 1;
+  const applyScale = (value) => {
+    scale = Math.max(.1, Math.min(2, value));
+    map.setAttribute("style", `--topology-width:${layout.width}px;--topology-height:${layout.height}px;zoom:${scale}`);
+    indicator.textContent = `${Math.round(scale * 100)}%`;
+  };
+  const fit = () => applyScale(Math.min(1, (viewport.clientWidth || layout.width) / layout.width));
+  [["缩小", () => applyScale(scale / 1.2)], ["放大", () => applyScale(scale * 1.2)], ["适应画布", fit], ["原始大小", () => applyScale(1)]].forEach(([label, action]) => {
+    const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.setAttribute("aria-label", label);
+    button.addEventListener("click", action); controls.appendChild(button);
+  });
+  controls.appendChild(indicator); viewport.appendChild(map); shell.appendChild(controls); shell.appendChild(viewport);
+  applyScale(1);
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(fit);
+  return shell;
 }
 
 function populateOntologyViewSelect() {
@@ -2066,15 +2106,9 @@ function renderConclusionMarkdown(value, claims = []) {
 
 function appendDataConclusion(root, card) {
   if (!card.visualizations?.length) return;
-  const spec = card.visualizations[0]; const rows = spec.data || [];
+  const spec = card.visualizations[0];
   const equation = breakdownEquation(card.originating_question, spec);
   if (equation) { const detail = document.createElement("p"); detail.className = "generated-breakdown"; detail.textContent = equation; root.appendChild(detail); }
-  if (/最高|最低|合计|总计/.test(card.text || "")) return;
-  const values = rows.map((row) => ({ label: row[spec.dimension], value: Number(row[spec.measure]) })).filter((item) => Number.isFinite(item.value));
-  if (!values.length) return;
-  const total = values.reduce((sum, item) => sum + item.value, 0); const highest = values.reduce((a, b) => (a.value >= b.value ? a : b)); const lowest = values.reduce((a, b) => (a.value <= b.value ? a : b));
-  const measure = spec.measure?.includes("net_revenue") ? "销售额" : (spec.measure?.split(".").pop() || "指标");
-  const paragraph = document.createElement("p"); paragraph.className = "generated-conclusion"; paragraph.textContent = `${measure}合计 ${total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}；${highest.label}最高（${highest.value.toLocaleString()}），${lowest.label}最低（${lowest.value.toLocaleString()}）。`; root.appendChild(paragraph);
 }
 
 function stringify(value) {
@@ -2226,6 +2260,11 @@ function buildCard(card) {
   const avatar = document.createElement("div"); avatar.className = "avatar"; avatar.textContent = "AI"; response.appendChild(avatar);
   const result = document.createElement("section"); result.className = "result"; response.appendChild(result);
   const analysis = document.createElement("section"); analysis.className = "analysis-card";
+  if (card.analysis_status === "partial") {
+    const notice = document.createElement("p"); notice.className = "analysis-status"; notice.setAttribute("role", "status");
+    notice.textContent = "部分完成 · 已取得统计数据，联合业务语义未验证；不支持据此认定原因或执行动作。";
+    analysis.appendChild(notice);
+  }
   const metrics = document.createElement("div"); metrics.className = "metrics";
   (card.metrics || []).forEach((metric) => {
     const display = metricDisplay(metric);
@@ -2277,59 +2316,6 @@ function renderLiveCard() {
   result.scrollIntoView({ behavior: "smooth", block: "end" });
 }
 
-function supportedChartTypes(spec) {
-  const values = spec.data.map((row) => Number(row[spec.measure])).filter((value) => Number.isFinite(value));
-  const types = [{ value: "bar", label: "柱状图" }];
-  if (values.length > 1) types.push({ value: "line", label: "折线图" });
-  if (values.length > 1 && values.every((value) => value >= 0) && values.some((value) => value > 0)) types.push({ value: "pie", label: "饼图" });
-  return types;
-}
-
-function renderVisualization(spec, tableSpec) {
-  const card = document.createElement("div"); card.className = "chart-card";
-  const header = document.createElement("div"); header.className = "chart-header"; header.innerHTML = `<h3 class="chart-title"></h3><div class="view-controls"><div class="view-toggle"><button class="view-button active" data-view="chart" aria-label="图表" title="图表">▥</button><button class="view-button" data-view="table" aria-label="原始表格" title="原始表格">▤</button></div><label class="chart-type-label">图表类型 <select class="chart-type-select"></select></label></div>`;
-  header.querySelector("h3").textContent = datasetTitle(spec); const buttons = [...header.querySelectorAll(".view-button")]; const chartSelect = header.querySelector(".chart-type-select");
-  supportedChartTypes(spec).forEach((type) => { const option = document.createElement("option"); option.value = type.value; option.textContent = type.label; chartSelect.appendChild(option); });
-  card.appendChild(header); const host = document.createElement("div"); host.className = "chart-host"; card.appendChild(host);
-  let view = "chart";
-  const draw = () => { host.replaceChildren(); host.appendChild(view === "table" && tableSpec ? renderTableContent(tableSpec, false) : renderChart(spec, chartSelect.value)); header.querySelector(".chart-type-label").hidden = view === "table"; buttons.forEach((button) => button.classList.toggle("active", button.dataset.view === view)); };
-  buttons.forEach((button) => button.addEventListener("click", () => { view = button.dataset.view; draw(); })); chartSelect.addEventListener("change", draw); draw(); return card;
-}
-
-function renderChart(spec, type = "bar") {
-  if (type === "pie") return renderPieChart(spec);
-  const chart = document.createElement("div"); chart.className = "chart-visual";
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.classList.add("chart"); svg.setAttribute("viewBox", "0 0 700 300");
-  const values = spec.data.map((row) => Number(row[spec.measure]) || 0); const max = Math.max(...values, 1); const width = 580 / Math.max(values.length, 1); const top = 24; const bottom = 238; const left = 68; const right = 660; const height = bottom - top;
-  for (let tick = 0; tick <= 4; tick += 1) {
-    const y = bottom - (height * tick / 4); const grid = document.createElementNS("http://www.w3.org/2000/svg", "line"); grid.setAttribute("x1", left); grid.setAttribute("x2", right); grid.setAttribute("y1", y); grid.setAttribute("y2", y); grid.setAttribute("stroke", "var(--color-rule)"); grid.setAttribute("stroke-dasharray", "3 4"); svg.appendChild(grid);
-    const label = document.createElementNS("http://www.w3.org/2000/svg", "text"); label.setAttribute("x", left - 10); label.setAttribute("y", y + 4); label.setAttribute("text-anchor", "end"); label.setAttribute("fill", "var(--color-muted)"); label.setAttribute("font-size", "11"); label.textContent = Math.round(max * tick / 4).toLocaleString(); svg.appendChild(label);
-  }
-  const yAxis = document.createElementNS("http://www.w3.org/2000/svg", "line"); yAxis.setAttribute("x1", left); yAxis.setAttribute("x2", left); yAxis.setAttribute("y1", top); yAxis.setAttribute("y2", bottom); yAxis.setAttribute("stroke", "var(--color-rule-strong)"); svg.appendChild(yAxis);
-  const xAxis = document.createElementNS("http://www.w3.org/2000/svg", "line"); xAxis.setAttribute("x1", left); xAxis.setAttribute("x2", right); xAxis.setAttribute("y1", bottom); xAxis.setAttribute("y2", bottom); xAxis.setAttribute("stroke", "var(--color-rule-strong)"); svg.appendChild(xAxis);
-  const yTitle = document.createElementNS("http://www.w3.org/2000/svg", "text"); yTitle.setAttribute("x", 16); yTitle.setAttribute("y", 16); yTitle.setAttribute("fill", "var(--color-muted)"); yTitle.setAttribute("font-size", "11"); yTitle.textContent = semanticMemberLabel(spec.measure); svg.appendChild(yTitle);
-  if (type === "line") {
-    const points = spec.data.map((row, index) => `${left + index * width + width / 2},${bottom - (values[index] / max) * height}`).join(" ");
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline"); line.setAttribute("points", points); line.setAttribute("fill", "none"); line.setAttribute("stroke", "var(--color-chart-1)"); line.setAttribute("stroke-width", "3"); svg.appendChild(line);
-  }
-  spec.data.forEach((row, index) => {
-    const barHeight = (values[index] / max) * height; const x = left + index * width + 8; const y = bottom - barHeight;
-    const mark = document.createElementNS("http://www.w3.org/2000/svg", type === "line" ? "circle" : "rect");
-    if (type === "line") { mark.setAttribute("cx", x + (width - 16) / 2); mark.setAttribute("cy", y); mark.setAttribute("r", "5"); } else { mark.setAttribute("x", x); mark.setAttribute("y", y); mark.setAttribute("width", Math.max(width - 16, 8)); mark.setAttribute("height", barHeight); mark.setAttribute("rx", 6); }
-    mark.setAttribute("fill", "var(--color-chart-1)"); mark.style.cursor = "pointer"; mark.addEventListener("click", () => openSource(spec.row_source_refs[index] || spec.source_refs[0])); svg.appendChild(mark);
-    const value = document.createElementNS("http://www.w3.org/2000/svg", "text"); value.setAttribute("x", x + Math.max(width - 16, 8) / 2); value.setAttribute("y", Math.max(y - 7, 14)); value.setAttribute("text-anchor", "middle"); value.setAttribute("fill", "var(--color-ink)"); value.setAttribute("font-size", "11"); value.textContent = values[index].toLocaleString(); svg.appendChild(value);
-    const label = document.createElementNS("http://www.w3.org/2000/svg", "text"); label.setAttribute("x", x + Math.max(width - 16, 8) / 2); label.setAttribute("y", 260); label.setAttribute("text-anchor", "middle"); label.setAttribute("fill", "var(--color-muted)"); label.setAttribute("font-size", "11"); label.textContent = String(row[spec.dimension]); svg.appendChild(label);
-  });
-  const xTitle = document.createElement("div"); xTitle.className = "axis-caption"; xTitle.textContent = semanticMemberLabel(spec.dimension); chart.appendChild(svg); chart.appendChild(xTitle); return chart;
-}
-
-function renderPieChart(spec) {
-  const chart = document.createElement("div"); chart.className = "pie-layout";
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.classList.add("pie-chart"); svg.setAttribute("viewBox", "0 0 220 220");
-  const values = spec.data.map((row) => Number(row[spec.measure]) || 0); const total = values.reduce((sum, value) => sum + value, 0); let offset = 0; const colors = ["var(--color-chart-1)", "var(--color-chart-2)", "var(--color-chart-3)", "var(--color-chart-4)", "var(--color-chart-5)", "var(--color-chart-6)"];
-  values.forEach((value, index) => { const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle"); const length = (value / total) * 276; circle.setAttribute("cx", "110"); circle.setAttribute("cy", "110"); circle.setAttribute("r", "70"); circle.setAttribute("fill", "none"); circle.setAttribute("stroke", colors[index % colors.length]); circle.setAttribute("stroke-width", "42"); circle.setAttribute("stroke-dasharray", `${length} ${276 - length}`); circle.setAttribute("stroke-dashoffset", `${-offset}`); circle.setAttribute("transform", "rotate(-90 110 110)"); circle.style.cursor = "pointer"; circle.addEventListener("click", () => openSource(spec.row_source_refs[index] || spec.source_refs[0])); svg.appendChild(circle); offset += length; });
-  chart.appendChild(svg); const legend = document.createElement("div"); legend.className = "pie-legend"; spec.data.forEach((row, index) => { const item = document.createElement("div"); item.innerHTML = `<i style="background:${colors[index % colors.length]}"></i><span></span><strong></strong>`; item.querySelector("span").textContent = row[spec.dimension]; item.querySelector("strong").textContent = `${values[index].toLocaleString()} (${(values[index] / total * 100).toFixed(1)}%)`; legend.appendChild(item); }); chart.appendChild(legend); return chart;
-}
 
 function renderTable(spec) {
   const card = document.createElement("div"); card.className = "table-card";

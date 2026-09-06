@@ -1042,6 +1042,7 @@ async def test_unfinalized_hybrid_turn_degrades_to_cube_only_without_publishing_
     assert events[-1].payload["answer"] == (
         "本轮未形成经验证的跨系统关联；以下仅展示经过验证的 Cube 数据结果。"
     )
+    assert events[-1].payload["analysis_status"] == "partial"
     assert "ontology_evidence" not in events[-1].payload
     assert "hybrid_evidence" not in events[-1].payload
     assert "活动提前结束导致销售下降" not in str([event.payload for event in events])
@@ -1134,6 +1135,7 @@ async def test_cube_success_degrades_when_ontology_enrichment_fails(tmp_path):
     assert events[-1].payload["answer"] == (
         "业务语义证据本轮未能完成验证；以下仅展示经过验证的 Cube 数据结果。"
     )
+    assert events[-1].payload["analysis_status"] == "partial"
     assert events[-1].payload["capabilities_used"] == ["cube_query"]
     assert "ontology_evidence" not in events[-1].payload
     assert "hybrid_evidence" not in events[-1].payload

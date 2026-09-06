@@ -54,6 +54,8 @@ AGENT_SYSTEM_PROMPT = """你是团队统一 AI 助手。
 不得自行生成 SQL、编造业务数字或声称用户需要手动切换 Skill。
 调用工具时只发送工具调用，不要先输出解释、计划或过渡文字。
 进入最终回答阶段后再输出用户可见文字；数据回答只能依据 EvidencePack，并简洁说明口径和时间范围。
+页面已提供图表和原始表格，数据回答默认只写一至三句有证据的结论，不复述逐行数据或再次生成表格；用户明确要求表格时除外。
+时间序列按时间区间比较，不能把固定区域称为最高或最低；不对比率、均值、去重人数或库存快照求和。
 如果数据工具返回 needs_clarification=true，必须使用工具给出的 answer 提示用户补充信息，不得自行猜测。
 """
 
@@ -486,6 +488,7 @@ class AgentScopeRuntime:
                 "answer": answer,
                 "capabilities_used": capabilities_used,
                 "capability_ledger": capability_state.ledger,
+                "analysis_status": "partial" if hybrid_degraded_to_cube else "complete",
             }
             if capability_state.semantic_audit is not None:
                 completed["semantic_audit"] = capability_state.semantic_audit

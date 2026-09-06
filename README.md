@@ -75,7 +75,29 @@ Local Ontology 只访问 `ontology` schema。专用 `ontology_app` 角色不是 
 
 联合分析可以证明数字事实、时间重叠和业务关联，但不会把相关性写成已证实因果。Fact 和 Association 不接受模型自由文本，而是由 `fact_kind`、`relationship_kind` 和证据引用确定性生成；Hypothesis 与 Recommendation 始终分别显示为“待确认假设”和“建议”。EvidencePack 支持 Query、Result 和确定性计算回放；Hybrid Evidence 支持 Claim 到 Cube 行、对象和事件的引用，但不等同于自然语言逐句 Provenance，也不会公开模型私有思维链。
 
-## 业务语义治理
+## 结果展示契约
+
+| 数据含义 | 页面行为 |
+|---|---|
+| 单指标、单个变化的分类维度 | 柱状图，可切换原始表格；保留查询返回顺序 |
+| 单指标、时间序列 | 默认折线图，横轴使用时间桶并按日期排序；点击仍定位原始结果行 |
+| 明确可加、非负的分类数据 | 指标 `ai_context.additive: true` 时开放饼图；占比仅针对本次返回数据，不代表未返回的全量 |
+| 多指标、多变化维度、缺失值或含义不明确 | 只展示表格，不猜测指标或强行画图 |
+| Cube 成功但联合语义未验证 | 显示“部分完成”，不把统计结果当作联合分析成功 |
+
+文字默认只给简短结论，明细放在同一结果块的图表/表格中。前端不自行推算合计、最高或最低；非加性指标不会被拼成求和公式。单位来自对应指标的 `ai_context.unit`，不会从另一个查询指标继承。原始 Query、筛选、时间范围与行级来源仍可展开查看。
+
+### 定义与运行的区别
+
+| 阶段 | 实际含义 |
+|---|---|
+| 已定义 | Manifest 能描述业务概念；不代表已经接入数据 |
+| 已声明读取支持 | 当前适配器支持对应对象/关系/事件；实际查询仍须通过权限与有效期检查 |
+| 已声明动作支持 | 当前适配器有对应动作实现；仍需独立确认与授权，不是模型直接执行 |
+
+业务拓扑支持按视图、搜索和对象邻域缩小范围；大图最多展示 30 个节点并提示继续筛选。画布提供缩放、适应画布和原始大小；这不等同于任意规模图谱的自动布局引擎。
+
+## 业务语义治理流程
 
 ```text
 已发布 Manifest vN -> Agent 当前轮次固定 vN
@@ -183,15 +205,24 @@ python -m app.initialize_semantic_manifest
 离线测试、静态检查和锁文件检查：
 
 ```bash
-conda run -n xxt pytest -q
+conda run -n xxt pytest -q -m "not live_llm"
 conda run -n xxt ruff check .
 conda run -n xxt python -m compileall -q app tests
 node --check app/static/app.js
+node --check app/static/charts.js
 node tests/static_app_action_test.mjs
 node tests/static_ontology_governance_test.mjs
 uv lock --check
 docker compose config --quiet
 ```
+
+CI 执行离线 Python、Ruff、JavaScript 语法检查及两套前端回归。真实浏览器检查独立运行：
+
+```bash
+PYTHONPATH=. conda run --no-capture-output -n xxt python tests/browser_fixture_server.py
+```
+
+打开命令输出的 `/matrix` 地址，会在 320、375、414、768、1280px 的真实页面中检查横轴、SVG 比例、行级来源、表格切换、轨迹折叠、部分完成提示和拓扑适应画布。数据为固定测试夹具，不调用模型、Cube 或 PostgreSQL；这套浏览器检查尚未接入 CI。测试后用 Ctrl+C 关闭临时服务。
 
 真实 PostgreSQL、Cube、ASGI/SSE 和受控 Action 垂直切片：
 

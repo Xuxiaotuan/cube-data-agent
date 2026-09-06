@@ -23,3 +23,12 @@ jobs:
         run: uv run --frozen pytest -m "not live_llm"
       - name: Lint
         run: uv run --frozen ruff check .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Frontend regression tests
+        run: |
+          node --check app/static/app.js
+          node --check app/static/charts.js
+          node tests/static_app_action_test.mjs
+          node tests/static_ontology_governance_test.mjs

@@ -652,8 +652,8 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
                 "query_id": "main",
                 "purpose": "区域销售额",
                 "rows": [
-                    {"region": "华东", "net_revenue": "200"},
-                    {"region": "华南", "net_revenue": "100"},
+                    {"sales.region": "华东", "sales.net_revenue": "200"},
+                    {"sales.region": "华南", "sales.net_revenue": "100"},
                 ],
                 "row_count": 2,
             }
@@ -661,17 +661,18 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
     }
     completed = {
         "question": "查询区域销售额",
+        "analysis_status": "partial",
         "capabilities_used": ["cube_query"],
         "answer": "华东销售额最高",
         "evidence_pack": evidence_pack,
         "evidence": {"row_count": 2},
         "semantic_context": {"measure": "net_revenue"},
         "needs_clarification": False,
-        "cube_query": {"measures": ["sales.net_revenue"]},
+        "cube_query": {"measures": ["sales.net_revenue"], "dimensions": ["sales.region"]},
         "cube_queries": [
             {
                 "name": "main",
-                "query": {"measures": ["sales.net_revenue"]},
+                "query": {"measures": ["sales.net_revenue"], "dimensions": ["sales.region"]},
             }
         ],
     }
@@ -709,7 +710,7 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
         f"{run_id}:cube:main:row:1",
     ]
     assert len({item["id"] for item in evidence_events}) == len(evidence_events)
-    assert evidence_events[0]["query"] == {"measures": ["sales.net_revenue"]}
+    assert evidence_events[0]["query"] == {"measures": ["sales.net_revenue"], "dimensions": ["sales.region"]}
     visualization_events = [
         data["visualization"] for name, data in events if name == "visualization"
     ]
@@ -720,8 +721,9 @@ async def test_api_streams_runtime_events_and_deduplicates_answer_card_artifacts
     assert completed_payload["answer"] == "华东销售额最高"
     assert completed_payload["needs_clarification"] is False
     assert completed_payload["answer_card"]["text"] == "华东销售额最高"
+    assert completed_payload["answer_card"]["analysis_status"] == "partial"
     assert completed_payload["answer_card"]["evidence"][0]["query"] == {
-        "measures": ["sales.net_revenue"]
+        "measures": ["sales.net_revenue"], "dimensions": ["sales.region"]
     }
     assert runtime.calls == [
         (

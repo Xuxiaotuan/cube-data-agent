@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.evidence.contracts import Claim, SemanticAuditContext
 from app.evidence.rendering import render_hybrid_claims
+from app.visualization import VisualizationSpec, chart_for_query
 
 
 def _is_numeric(value: Any) -> bool:
@@ -163,18 +164,6 @@ class MetricValue(BaseModel):
     source_ref: str | None = None
 
 
-class VisualizationSpec(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    type: Literal["bar", "line", "table"]
-    title: str
-    dimension: str | None = None
-    measure: str | None = None
-    data: list[dict[str, Any]] = Field(default_factory=list)
-    source_refs: list[str] = Field(default_factory=list)
-    row_source_refs: list[str] = Field(default_factory=list)
-
-
 class TraceStep(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -210,6 +199,7 @@ class AnswerCard(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str = ""
+    analysis_status: Literal["complete", "partial"] = "complete"
     metrics: list[MetricValue] = Field(default_factory=list)
     visualizations: list[VisualizationSpec] = Field(default_factory=list)
     tables: list[VisualizationSpec] = Field(default_factory=list)
@@ -422,35 +412,23 @@ class AnswerCard(BaseModel):
             if ":row:" in reference.id:
                 continue
             rows = reference.rows
+            chart = chart_for_query(reference)
             row_source_refs = [f"{reference.id}:row:{index}" for index in range(len(rows))]
             if rows:
                 tables.append(
                     VisualizationSpec(
                         type="table",
                         title=reference.purpose or "明细数据",
+                        dimension=chart.dimension if chart else None,
+                        measure=chart.measure if chart else None,
+                        granularity=chart.granularity if chart else None,
                         data=rows,
                         source_refs=[reference.id],
                         row_source_refs=row_source_refs,
                     )
                 )
-            if len(rows) < 2:
-                continue
-            columns = list(rows[0])
-            numeric = next((column for column in columns if _is_numeric(rows[0].get(column))), None)
-            dimension = next((column for column in columns if column != numeric), None)
-            if numeric and dimension:
-                visualizations.append(
-                    VisualizationSpec(
-                        type="bar",
-                        title=reference.purpose or "分析结果",
-                        dimension=dimension,
-                        measure=numeric,
-                        data=rows,
-                        source_refs=[reference.id],
-                        row_source_refs=row_source_refs,
-                    )
-                )
-                break
+            if chart is not None:
+                visualizations.append(chart)
         if visualizations:
             metrics = []
         trace: list[TraceStep] = []
@@ -520,6 +498,7 @@ class AnswerCard(BaseModel):
             )
         return cls(
             text=state.get("answer", ""),
+            analysis_status=state.get("analysis_status", "complete"),
             metrics=metrics,
             visualizations=visualizations,
             tables=tables,

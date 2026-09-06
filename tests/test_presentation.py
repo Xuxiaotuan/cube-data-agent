@@ -28,7 +28,7 @@ def test_answer_card_links_metrics_and_charts_to_evidence():
             "question": "按区域查询销售额",
             "semantic_frame": {"domain": "sales", "measure": "sales.net_revenue"},
             "evidence": {"query": {"measures": ["sales.net_revenue"]}},
-            "cube_queries": [{"name": "q_breakdown", "query": {"dimensions": ["sales.region"]}}],
+            "cube_queries": [{"name": "q_breakdown", "query": {"measures": ["sales.net_revenue"], "dimensions": ["sales.region"]}}],
             "evidence_pack": {
                 "semantic_context": {
                     "measure": "sales.net_revenue",
@@ -40,8 +40,8 @@ def test_answer_card_links_metrics_and_charts_to_evidence():
                         "query_id": "q_breakdown",
                         "purpose": "区域拆分",
                         "rows": [
-                            {"region": "华东", "value": "10"},
-                            {"region": "华南", "value": "8"},
+                            {"sales.region": "华东", "sales.net_revenue": "10"},
+                            {"sales.region": "华南", "sales.net_revenue": "8"},
                         ],
                     }
                 ],
@@ -51,8 +51,8 @@ def test_answer_card_links_metrics_and_charts_to_evidence():
 
     assert card.metrics == []
     assert card.visualizations[0].source_refs == ["cube:q_breakdown"]
-    assert card.evidence[0].rows[0]["region"] == "华东"
-    assert card.evidence[0].query == {"dimensions": ["sales.region"]}
+    assert card.evidence[0].rows[0]["sales.region"] == "华东"
+    assert card.evidence[0].query == {"measures": ["sales.net_revenue"], "dimensions": ["sales.region"]}
     assert card.evidence[0].semantic_context["definition"] == "支付金额扣除退款金额"
     assert [step.id for step in card.trace] == ["semantic", "query", "result", "answer"]
     assert card.trace[1].output[0]["name"] == "q_breakdown"
